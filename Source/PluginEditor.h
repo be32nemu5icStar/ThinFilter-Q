@@ -1,0 +1,154 @@
+#pragma once
+
+#include <JuceHeader.h>
+#include "PluginProcessor.h"
+
+class ResponseCurveComponent final : public juce::Component,
+                                     private juce::Timer
+{
+public:
+    explicit ResponseCurveComponent (ContourEQAudioProcessor&);
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    int getSelectedBand() const noexcept { return selectedBand; }
+    void selectBand (int newIndex);
+    void setSpectrumColour (juce::Colour newColour);
+    void setSpectrumResolution (int fftOrder);
+    void refreshEditedGroup();
+    std::function<void (int)> onBandSelectionChanged;
+    std::function<void()> onBandListChanged;
+
+private:
+    struct BandNode
+    {
+        int bandIndex = -1;
+        juce::Point<float> position;
+        eq::BandSettings settings;
+    };
+
+    juce::Rectangle<float> getPlotBounds() const;
+    juce::Path createResponsePath (juce::Rectangle<float> bounds) const;
+    juce::Path createSpectrumPath (juce::Rectangle<float> bounds) const;
+    juce::Path createGainReductionPath (juce::Rectangle<float> bounds) const;
+    void drawGainReductionOverlay (juce::Graphics&, juce::Rectangle<float> bounds) const;
+    juce::Array<BandNode> buildNodes (juce::Rectangle<float> bounds) const;
+    void processAnalyzerSamples();
+    void generateSpectrum();
+    float xToFrequency (float x, juce::Rectangle<float> bounds) const;
+    float yToGain (float y, juce::Rectangle<float> bounds) const;
+    float frequencyToX (float frequency, juce::Rectangle<float> bounds) const;
+    float gainToY (float gain, juce::Rectangle<float> bounds) const;
+    int hitTestBand (juce::Point<float> point, juce::Rectangle<float> bounds) const;
+    void setSelectedBand (int newIndex);
+    int addBandAt (juce::Point<float> position, juce::Rectangle<float> bounds);
+    void timerCallback() override;
+
+    ContourEQAudioProcessor& processor;
+    int selectedBand = 2;
+    int activeDragBand = -1;
+    eq::BandSettings dragStartSettings;
+
+    int spectrumFftOrder = 11;
+    int spectrumFftSize = 1 << spectrumFftOrder;
+    int analyzerInputIndex = 0;
+    juce::Colour spectrumColour { 0xff5aa9d6 };
+    std::unique_ptr<juce::dsp::FFT> spectrumFft;
+    std::unique_ptr<juce::dsp::WindowingFunction<float>> spectrumWindow;
+    std::vector<float> analyzerInput;
+    std::vector<float> fftData;
+    std::vector<float> spectrumDecibels;
+    std::vector<float> gainReductionPixels;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ResponseCurveComponent)
+};
+
+class ContourEQAudioProcessorEditor final : public juce::AudioProcessorEditor,
+                                            private juce::ComboBox::Listener,
+                                            private juce::Timer
+{
+public:
+    explicit ContourEQAudioProcessorEditor (ContourEQAudioProcessor&);
+    ~ContourEQAudioProcessorEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    using ButtonAttachment = juce::AudioProcessorValueTreeState::ButtonAttachment;
+    using ComboBoxAttachment = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
+
+    void comboBoxChanged (juce::ComboBox* comboBoxThatHasChanged) override;
+    void setSelectedBand (int newBandIndex);
+    void updateControlLabels();
+    void refreshBandList();
+    void updateSpectrumColour();
+    void styleAnalyzerEditor (juce::TextEditor& editor);
+    void updateModeControls();
+    void timerCallback() override;
+
+    ContourEQAudioProcessor& audioProcessor;
+    ResponseCurveComponent responseCurve;
+
+    juce::Label titleLabel;
+    juce::Label subtitleLabel;
+    juce::Label selectedBandLabel;
+    juce::Label selectedBandColourLabel;
+    juce::Label typeLabel;
+    juce::Label frequencyLabel;
+    juce::Label gainLabel;
+    juce::Label qLabel;
+    juce::Label analyzerLabel;
+    juce::Label redLabel;
+    juce::Label greenLabel;
+    juce::Label blueLabel;
+    juce::Label precisionLabel;
+    juce::Label dynamicLabel;
+    juce::Label thresholdLabel;
+    juce::Label attackLabel;
+    juce::Label releaseLabel;
+    juce::Label ratioLabel;
+    juce::Label gainReductionTitleLabel;
+    juce::Label gainReductionValueLabel;
+    juce::Label modeLabel;
+
+    juce::ComboBox selectedBandBox;
+    juce::ComboBox typeBox;
+    juce::ComboBox precisionBox;
+    juce::ToggleButton enabledButton { "Enabled" };
+    juce::ToggleButton dynamicButton { "Dynamic" };
+    juce::Slider frequencySlider;
+    juce::Slider gainSlider;
+    juce::Slider qSlider;
+    juce::Slider thresholdSlider;
+    juce::Slider attackSlider;
+    juce::Slider releaseSlider;
+    juce::ComboBox ratioBox;
+    juce::ComboBox midSideChannelBox;
+    juce::ToggleButton midSideModeButton { "M/S" };
+    juce::TextEditor redEditor;
+    juce::TextEditor greenEditor;
+    juce::TextEditor blueEditor;
+
+    int selectedBand = 2;
+
+    std::unique_ptr<ButtonAttachment> enabledAttachment;
+    std::unique_ptr<ComboBoxAttachment> typeAttachment;
+    std::unique_ptr<SliderAttachment> frequencyAttachment;
+    std::unique_ptr<SliderAttachment> gainAttachment;
+    std::unique_ptr<SliderAttachment> qAttachment;
+    std::unique_ptr<ButtonAttachment> dynamicAttachment;
+    std::unique_ptr<SliderAttachment> thresholdAttachment;
+    std::unique_ptr<SliderAttachment> attackAttachment;
+    std::unique_ptr<SliderAttachment> releaseAttachment;
+    std::unique_ptr<ComboBoxAttachment> ratioAttachment;
+    std::unique_ptr<ButtonAttachment> midSideModeAttachment;
+    std::unique_ptr<ComboBoxAttachment> midSideChannelAttachment;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ContourEQAudioProcessorEditor)
+};

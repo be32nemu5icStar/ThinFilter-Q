@@ -1,0 +1,23 @@
+# macOS and editor state
+.DS_Store
+.vscode/
+*.xcuserstate
+xcuserdata/
+
+# Build outputs
+Builds/
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+compile_commands.json
+
+# Plugin and compiler artefacts
+*.vst3/
+*.component/
+*.a
+*.o
+*.d
+*.zip

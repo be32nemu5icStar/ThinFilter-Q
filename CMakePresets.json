@@ -1,0 +1,39 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "debug",
+            "displayName": "Mac Debug",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/Builds/CMake/build/debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_CXX_STANDARD": "20",
+                "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+                "JUCE_DIR": "/Users/bestunemusic/Documents/JUCE"
+            }
+        },
+        {
+            "name": "release",
+            "displayName": "Mac Release",
+            "generator": "Unix Makefiles",
+            "binaryDir": "${sourceDir}/Builds/CMake/build/release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_CXX_STANDARD": "20",
+                "CMAKE_CXX_STANDARD_REQUIRED": "ON",
+                "JUCE_DIR": "/Users/bestunemusic/Documents/JUCE"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "debug",
+            "configurePreset": "debug"
+        },
+        {
+            "name": "release",
+            "configurePreset": "release"
+        }
+    ]
+}
