@@ -32,6 +32,151 @@ juce::Colour bandColour (int bandIndex)
 }
 }
 
+ContinuousRotarySlider::ContinuousRotarySlider()
+{
+    setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 20);
+}
+
+void ContinuousRotarySlider::resized()
+{
+    juce::Slider::resized();
+
+    // The value label is a child component, so listen to its mouse events as well.
+    for (auto* child : getChildren())
+        child->addMouseListener (this, false);
+}
+
+juce::Point<float> ContinuousRotarySlider::eventPositionInSlider (
+    const juce::MouseEvent& event) const
+{
+    return event.getEventRelativeTo (
+        const_cast<ContinuousRotarySlider*> (this)).position;
+}
+
+bool ContinuousRotarySlider::isTextBoxEvent (const juce::MouseEvent& event) const
+{
+    const auto layout = getLookAndFeel().getSliderLayout (*const_cast<ContinuousRotarySlider*> (this));
+    return layout.textBoxBounds.contains (
+        eventPositionInSlider (event).roundToInt());
+}
+
+double ContinuousRotarySlider::angleForPosition (juce::Point<float> position) const
+{
+    const auto layout = getLookAndFeel().getSliderLayout (*const_cast<ContinuousRotarySlider*> (this));
+    const auto centre = layout.sliderBounds.toFloat().getCentre();
+    const auto offset = position - centre;
+
+    // Clockwise angles increase, with zero at 12 o'clock.
+    return std::atan2 (static_cast<double> (offset.x),
+                       static_cast<double> (-offset.y));
+}
+
+void ContinuousRotarySlider::beginCustomDrag()
+{
+    if (dragNotification == nullptr)
+        dragNotification = std::make_unique<ScopedDragNotification> (*this);
+}
+
+void ContinuousRotarySlider::mouseDown (const juce::MouseEvent& event)
+{
+    if (isTextBoxEvent (event))
+    {
+        dragSource = DragSource::textBox;
+        dragStartValue = getValue();
+        textDragStartY = event.getScreenPosition().toFloat().y;
+        textDragStarted = false;
+        return;
+    }
+
+    dragSource = DragSource::knob;
+    dragStartValue = getValue();
+    continuousProportion = valueToProportionOfLength (dragStartValue);
+    previousAngle = angleForPosition (eventPositionInSlider (event));
+    beginCustomDrag();
+}
+
+void ContinuousRotarySlider::mouseDrag (const juce::MouseEvent& event)
+{
+    const auto fineAdjustment = event.mods.isShiftDown();
+
+    if (dragSource == DragSource::knob)
+    {
+        updateFromAngle (
+            angleForPosition (eventPositionInSlider (event)),
+            fineAdjustment);
+        return;
+    }
+
+    if (dragSource == DragSource::textBox)
+    {
+        const auto verticalDistance = textDragStartY - event.getScreenPosition().toFloat().y;
+
+        if (! textDragStarted && std::abs (verticalDistance) >= 3.0f)
+        {
+            textDragStarted = true;
+            beginCustomDrag();
+        }
+
+        if (textDragStarted)
+            updateFromTextDrag (verticalDistance, fineAdjustment);
+    }
+}
+
+void ContinuousRotarySlider::updateFromAngle (double angle, bool fineAdjustment)
+{
+    auto delta = angle - previousAngle;
+
+    while (delta > juce::MathConstants<double>::pi)
+        delta -= juce::MathConstants<double>::twoPi;
+
+    while (delta < -juce::MathConstants<double>::pi)
+        delta += juce::MathConstants<double>::twoPi;
+
+    previousAngle = angle;
+
+    constexpr auto rotaryTravel = juce::MathConstants<double>::pi * 1.5;
+    continuousProportion += delta / rotaryTravel * (fineAdjustment ? 0.15 : 1.0);
+    continuousProportion = juce::jlimit (0.0, 1.0, continuousProportion);
+    setValue (proportionOfLengthToValue (continuousProportion),
+              juce::sendNotificationSync);
+}
+
+void ContinuousRotarySlider::updateFromTextDrag (
+    float verticalDistance,
+    bool fineAdjustment)
+{
+    constexpr float normalPixelsForFullRange = 180.0f;
+    const auto sensitivity = fineAdjustment ? 0.15f : 1.0f;
+    const auto startProportion = valueToProportionOfLength (dragStartValue);
+    const auto targetProportion = juce::jlimit (
+        0.0,
+        1.0,
+        startProportion
+            + static_cast<double> (verticalDistance / normalPixelsForFullRange * sensitivity));
+
+    setValue (proportionOfLengthToValue (targetProportion),
+              juce::sendNotificationSync);
+}
+
+void ContinuousRotarySlider::mouseUp (const juce::MouseEvent&)
+{
+    endCustomDrag();
+}
+
+void ContinuousRotarySlider::mouseDoubleClick (const juce::MouseEvent& event)
+{
+    if (event.eventComponent == this)
+        juce::Slider::mouseDoubleClick (event);
+}
+
+void ContinuousRotarySlider::endCustomDrag()
+{
+    dragNotification.reset();
+    dragSource = DragSource::none;
+    textDragStarted = false;
+}
+
 ResponseCurveComponent::ResponseCurveComponent (ContourEQAudioProcessor& p)
     : processor (p)
 {
@@ -46,6 +191,26 @@ void ResponseCurveComponent::paint (juce::Graphics& g)
     g.setColour (panelColour);
     g.fillRoundedRectangle (getLocalBounds().toFloat(), 18.0f);
 
+    g.setColour (textColour.withAlpha (0.62f));
+    g.setFont (juce::FontOptions (11.0f));
+
+    for (auto gain : { 24.0f, 12.0f, 0.0f, -12.0f, -24.0f })
+    {
+        const auto y = gainToY (gain, bounds);
+        const auto value = gain > 0.0f
+            ? "+" + juce::String (juce::roundToInt (gain))
+            : juce::String (juce::roundToInt (gain));
+        const auto labelBounds = juce::Rectangle<int> (
+            4,
+            juce::roundToInt (y) - 8,
+            juce::jmax (1, juce::roundToInt (bounds.getX()) - 10),
+            16);
+
+        g.drawFittedText (value + " dB", labelBounds,
+                          juce::Justification::centredRight, 1);
+    }
+
+    juce::Graphics::ScopedSaveState plotClip (g);
     g.reduceClipRegion (bounds.toNearestInt());
 
     g.setColour (gridColour);
@@ -260,7 +425,7 @@ void ResponseCurveComponent::setSpectrumResolution (int fftOrder)
 
 juce::Rectangle<float> ResponseCurveComponent::getPlotBounds() const
 {
-    return getLocalBounds().toFloat().reduced (18.0f, 18.0f);
+    return getLocalBounds().toFloat().reduced (18.0f, 18.0f).withTrimmedLeft (38.0f);
 }
 
 juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bounds) const
@@ -822,11 +987,9 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
     addAndMakeVisible (blueEditor);
     addAndMakeVisible (precisionBox);
 
-    for (auto* slider : { &frequencySlider, &gainSlider, &qSlider, &thresholdSlider,
-                          &attackSlider, &releaseSlider })
+    for (juce::Slider* slider : { &frequencySlider, &gainSlider, &qSlider, &thresholdSlider,
+                                  &attackSlider, &releaseSlider })
     {
-        slider->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        slider->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 20);
         slider->setColour (juce::Slider::rotarySliderFillColourId, accentColour);
         slider->setColour (juce::Slider::textBoxTextColourId, textColour);
         slider->setColour (juce::Slider::textBoxOutlineColourId, gridColour);

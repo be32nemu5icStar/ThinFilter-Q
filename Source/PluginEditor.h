@@ -3,6 +3,44 @@
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
 
+class ContinuousRotarySlider final : public juce::Slider
+{
+public:
+    ContinuousRotarySlider();
+
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+private:
+    enum class DragSource
+    {
+        none,
+        knob,
+        textBox
+    };
+
+    juce::Point<float> eventPositionInSlider (const juce::MouseEvent&) const;
+    bool isTextBoxEvent (const juce::MouseEvent&) const;
+    double angleForPosition (juce::Point<float>) const;
+    void beginCustomDrag();
+    void updateFromAngle (double angle, bool fineAdjustment);
+    void updateFromTextDrag (float verticalDistance, bool fineAdjustment);
+    void endCustomDrag();
+
+    DragSource dragSource = DragSource::none;
+    double dragStartValue = 0.0;
+    double previousAngle = 0.0;
+    double continuousProportion = 0.0;
+    float textDragStartY = 0.0f;
+    bool textDragStarted = false;
+    std::unique_ptr<ScopedDragNotification> dragNotification;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ContinuousRotarySlider)
+};
+
 class ResponseCurveComponent final : public juce::Component,
                                      private juce::Timer
 {
@@ -122,12 +160,12 @@ private:
     juce::ComboBox precisionBox;
     juce::ToggleButton enabledButton { "Enabled" };
     juce::ToggleButton dynamicButton { "Dynamic" };
-    juce::Slider frequencySlider;
-    juce::Slider gainSlider;
-    juce::Slider qSlider;
-    juce::Slider thresholdSlider;
-    juce::Slider attackSlider;
-    juce::Slider releaseSlider;
+    ContinuousRotarySlider frequencySlider;
+    ContinuousRotarySlider gainSlider;
+    ContinuousRotarySlider qSlider;
+    ContinuousRotarySlider thresholdSlider;
+    ContinuousRotarySlider attackSlider;
+    ContinuousRotarySlider releaseSlider;
     juce::ComboBox ratioBox;
     juce::ComboBox midSideChannelBox;
     juce::ToggleButton midSideModeButton { "M/S" };
