@@ -70,8 +70,8 @@ private:
     };
 
     juce::Rectangle<float> getPlotBounds() const;
-    juce::Path createResponsePath (juce::Rectangle<float> bounds) const;
-    juce::Path createSpectrumPath (juce::Rectangle<float> bounds) const;
+    juce::Path createResponsePath (juce::Rectangle<float> bounds);
+    juce::Path createSpectrumPath (juce::Rectangle<float> bounds);
     juce::Path createGainReductionPath (juce::Rectangle<float> bounds) const;
     void drawGainReductionOverlay (juce::Graphics&, juce::Rectangle<float> bounds) const;
     juce::Array<BandNode> buildNodes (juce::Rectangle<float> bounds) const;
@@ -98,9 +98,16 @@ private:
     std::unique_ptr<juce::dsp::FFT> spectrumFft;
     std::unique_ptr<juce::dsp::WindowingFunction<float>> spectrumWindow;
     std::vector<float> analyzerInput;
+    std::vector<float> completedAnalyzerInput;
     std::vector<float> fftData;
     std::vector<float> spectrumDecibels;
     std::vector<float> gainReductionPixels;
+
+    bool spectrumNeedsUpdate = false;
+    std::vector<float> spectrumYValues;
+    std::vector<float> spectrumSmoothedY;
+    std::array<juce::dsp::IIR::Coefficients<float>::Ptr, eq::numBands> cachedResponseCoefficients;
+    bool responseCoefficientsDirty = true;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ResponseCurveComponent)
 };

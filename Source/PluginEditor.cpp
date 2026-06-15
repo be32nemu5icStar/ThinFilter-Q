@@ -419,8 +419,10 @@ void ResponseCurveComponent::setSpectrumResolution (int fftOrder)
         false);
 
     analyzerInput.assign (static_cast<size_t> (spectrumFftSize), 0.0f);
+    completedAnalyzerInput.assign (static_cast<size_t> (spectrumFftSize), 0.0f);
     fftData.assign (static_cast<size_t> (spectrumFftSize * 2), 0.0f);
     spectrumDecibels.assign (static_cast<size_t> (spectrumFftSize / 2 + 1), -100.0f);
+    spectrumNeedsUpdate = false;
 }
 
 juce::Rectangle<float> ResponseCurveComponent::getPlotBounds() const
@@ -428,12 +430,28 @@ juce::Rectangle<float> ResponseCurveComponent::getPlotBounds() const
     return getLocalBounds().toFloat().reduced (18.0f, 18.0f).withTrimmedLeft (38.0f);
 }
 
-juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bounds) const
+juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bounds)
 {
     juce::Path path;
     auto& apvts = processor.getValueTreeState();
     const auto group = eq::getEditedParameterGroup (apvts);
     const auto sampleRate = processor.getCurrentSampleRate();
+
+    if (responseCoefficientsDirty)
+    {
+        for (int band = 0; band < eq::numBands; ++band)
+        {
+            const auto settings = eq::getBandSettings (apvts, band, group);
+
+            if (settings.active && settings.enabled)
+                cachedResponseCoefficients[static_cast<size_t> (band)]
+                    = eq::makeCoefficients (settings, sampleRate);
+            else
+                cachedResponseCoefficients[static_cast<size_t> (band)] = nullptr;
+        }
+
+        responseCoefficientsDirty = false;
+    }
 
     for (int x = 0; x < static_cast<int> (bounds.getWidth()); ++x)
     {
@@ -441,8 +459,11 @@ juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bo
         double magnitude = 1.0;
 
         for (int band = 0; band < eq::numBands; ++band)
-            magnitude *= eq::magnitudeForBand (
-                eq::getBandSettings (apvts, band, group), sampleRate, frequency);
+        {
+            if (const auto& coefficients = cachedResponseCoefficients[static_cast<size_t> (band)])
+                magnitude *= static_cast<double> (
+                    coefficients->getMagnitudeForFrequency (frequency, sampleRate));
+        }
 
         const auto gain = juce::Decibels::gainToDecibels (static_cast<float> (magnitude), minGain);
         const auto y = gainToY (juce::jlimit (minGain, maxGain, gain), bounds);
@@ -456,7 +477,7 @@ juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bo
     return path;
 }
 
-juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bounds) const
+juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bounds)
 {
     juce::Path path;
 
@@ -465,8 +486,8 @@ juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bo
 
     const auto sampleRate = processor.getCurrentSampleRate();
     const auto numPixels = juce::roundToInt (bounds.getWidth());
-    std::vector<float> yValues (static_cast<size_t> (numPixels));
-    std::vector<float> smoothedY (static_cast<size_t> (numPixels));
+    spectrumYValues.assign (static_cast<size_t> (numPixels), 0.0f);
+    spectrumSmoothedY.assign (static_cast<size_t> (numPixels), 0.0f);
 
     for (int pixel = 0; pixel < numPixels; ++pixel)
     {
@@ -485,7 +506,7 @@ juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bo
             spectrumDecibels[upperBin]);
         const auto decibels = juce::jlimit (-72.0f, 0.0f, interpolatedDb);
 
-        yValues[static_cast<size_t> (pixel)]
+        spectrumYValues[static_cast<size_t> (pixel)]
             = juce::jmap (decibels, -72.0f, 0.0f, bounds.getBottom(), bounds.getY());
     }
 
@@ -499,24 +520,24 @@ juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bo
         for (int offset = -2; offset <= 2; ++offset)
         {
             const auto sourcePixel = juce::jlimit (0, numPixels - 1, pixel + offset);
-            weightedY += yValues[static_cast<size_t> (sourcePixel)]
+            weightedY += spectrumYValues[static_cast<size_t> (sourcePixel)]
                        * smoothingWeights[static_cast<size_t> (offset + 2)];
         }
 
-        smoothedY[static_cast<size_t> (pixel)] = weightedY / totalWeight;
+        spectrumSmoothedY[static_cast<size_t> (pixel)] = weightedY / totalWeight;
     }
 
-    path.startNewSubPath (bounds.getX(), smoothedY.front());
+    path.startNewSubPath (bounds.getX(), spectrumSmoothedY.front());
 
     for (int pixel = 1; pixel < numPixels - 1; ++pixel)
     {
         const juce::Point<float> controlPoint {
             bounds.getX() + static_cast<float> (pixel),
-            smoothedY[static_cast<size_t> (pixel)]
+            spectrumSmoothedY[static_cast<size_t> (pixel)]
         };
         const juce::Point<float> nextPoint {
             bounds.getX() + static_cast<float> (pixel + 1),
-            smoothedY[static_cast<size_t> (pixel + 1)]
+            spectrumSmoothedY[static_cast<size_t> (pixel + 1)]
         };
 
         const juce::Point<float> midpoint {
@@ -527,7 +548,7 @@ juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bo
         path.quadraticTo (controlPoint, midpoint);
     }
 
-    path.lineTo (bounds.getRight(), smoothedY.back());
+    path.lineTo (bounds.getRight(), spectrumSmoothedY.back());
     return path;
 }
 
@@ -735,6 +756,7 @@ int ResponseCurveComponent::addBandAt (juce::Point<float> position, juce::Rectan
 
 void ResponseCurveComponent::timerCallback()
 {
+    responseCoefficientsDirty = true;
     processAnalyzerSamples();
 
     const auto bounds = getPlotBounds();
@@ -831,17 +853,24 @@ void ResponseCurveComponent::processAnalyzerSamples()
 
             if (analyzerInputIndex == spectrumFftSize)
             {
-                generateSpectrum();
+                analyzerInput.swap (completedAnalyzerInput);
                 analyzerInputIndex = 0;
+                spectrumNeedsUpdate = true;
             }
         }
+    }
+
+    if (spectrumNeedsUpdate)
+    {
+        generateSpectrum();
+        spectrumNeedsUpdate = false;
     }
 }
 
 void ResponseCurveComponent::generateSpectrum()
 {
     std::fill (fftData.begin(), fftData.end(), 0.0f);
-    std::copy (analyzerInput.begin(), analyzerInput.end(), fftData.begin());
+    std::copy (completedAnalyzerInput.begin(), completedAnalyzerInput.end(), fftData.begin());
 
     spectrumWindow->multiplyWithWindowingTable (fftData.data(), static_cast<size_t> (spectrumFftSize));
     spectrumFft->performFrequencyOnlyForwardTransform (fftData.data(), true);
