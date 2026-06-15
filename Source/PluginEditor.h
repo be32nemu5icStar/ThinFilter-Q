@@ -102,12 +102,23 @@ private:
     std::vector<float> fftData;
     std::vector<float> spectrumDecibels;
     std::vector<float> gainReductionPixels;
+    std::vector<float> rawGainReductionPixels;
+    std::vector<float> pixelLogFrequencies;
 
     bool spectrumNeedsUpdate = false;
+    bool spectrumPathDirty = true;
+    bool responsePathDirty = true;
     std::vector<float> spectrumYValues;
     std::vector<float> spectrumSmoothedY;
     std::array<juce::dsp::IIR::Coefficients<float>::Ptr, eq::numBands> cachedResponseCoefficients;
     bool responseCoefficientsDirty = true;
+    uint32_t lastParameterRevision = 0;
+    double lastSampleRate = 0.0;
+    juce::Rectangle<float> cachedSpectrumBounds;
+    juce::Rectangle<float> cachedResponseBounds;
+    juce::Rectangle<float> cachedPixelFrequencyBounds;
+    juce::Path cachedSpectrumPath;
+    juce::Path cachedResponsePath;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ResponseCurveComponent)
 };

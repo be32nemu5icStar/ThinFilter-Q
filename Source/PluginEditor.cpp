@@ -181,7 +181,9 @@ ResponseCurveComponent::ResponseCurveComponent (ContourEQAudioProcessor& p)
     : processor (p)
 {
     setSpectrumResolution (spectrumFftOrder);
-    startTimerHz (30);
+    lastParameterRevision = processor.getParameterRevision();
+    lastSampleRate = processor.getCurrentSampleRate();
+    startTimerHz (24);
 }
 
 void ResponseCurveComponent::paint (juce::Graphics& g)
@@ -397,6 +399,8 @@ void ResponseCurveComponent::refreshEditedGroup()
     }
 
     std::fill (gainReductionPixels.begin(), gainReductionPixels.end(), 0.0f);
+    responseCoefficientsDirty = true;
+    responsePathDirty = true;
     repaint();
 }
 
@@ -423,6 +427,7 @@ void ResponseCurveComponent::setSpectrumResolution (int fftOrder)
     fftData.assign (static_cast<size_t> (spectrumFftSize * 2), 0.0f);
     spectrumDecibels.assign (static_cast<size_t> (spectrumFftSize / 2 + 1), -100.0f);
     spectrumNeedsUpdate = false;
+    spectrumPathDirty = true;
 }
 
 juce::Rectangle<float> ResponseCurveComponent::getPlotBounds() const
@@ -432,6 +437,9 @@ juce::Rectangle<float> ResponseCurveComponent::getPlotBounds() const
 
 juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bounds)
 {
+    if (! responsePathDirty && bounds == cachedResponseBounds)
+        return cachedResponsePath;
+
     juce::Path path;
     auto& apvts = processor.getValueTreeState();
     const auto group = eq::getEditedParameterGroup (apvts);
@@ -474,11 +482,17 @@ juce::Path ResponseCurveComponent::createResponsePath (juce::Rectangle<float> bo
             path.lineTo (bounds.getX() + static_cast<float> (x), y);
     }
 
+    cachedResponseBounds = bounds;
+    cachedResponsePath = path;
+    responsePathDirty = false;
     return path;
 }
 
 juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bounds)
 {
+    if (! spectrumPathDirty && bounds == cachedSpectrumBounds)
+        return cachedSpectrumPath;
+
     juce::Path path;
 
     if (spectrumDecibels.empty() || processor.getCurrentSampleRate() <= 0.0)
@@ -549,6 +563,9 @@ juce::Path ResponseCurveComponent::createSpectrumPath (juce::Rectangle<float> bo
     }
 
     path.lineTo (bounds.getRight(), spectrumSmoothedY.back());
+    cachedSpectrumBounds = bounds;
+    cachedSpectrumPath = path;
+    spectrumPathDirty = false;
     return path;
 }
 
@@ -756,12 +773,45 @@ int ResponseCurveComponent::addBandAt (juce::Point<float> position, juce::Rectan
 
 void ResponseCurveComponent::timerCallback()
 {
-    responseCoefficientsDirty = true;
+    const auto parameterRevision = processor.getParameterRevision();
+    const auto sampleRate = processor.getCurrentSampleRate();
+
+    if (parameterRevision != lastParameterRevision)
+    {
+        lastParameterRevision = parameterRevision;
+        responseCoefficientsDirty = true;
+        responsePathDirty = true;
+    }
+
+    if (std::abs (sampleRate - lastSampleRate) > 0.5)
+    {
+        lastSampleRate = sampleRate;
+        responseCoefficientsDirty = true;
+        responsePathDirty = true;
+        spectrumPathDirty = true;
+    }
+
     processAnalyzerSamples();
 
     const auto bounds = getPlotBounds();
     const auto numPixels = juce::jmax (2, juce::roundToInt (bounds.getWidth()));
-    std::vector<float> rawReduction (static_cast<size_t> (numPixels), 0.0f);
+    rawGainReductionPixels.assign (static_cast<size_t> (numPixels), 0.0f);
+
+    if (static_cast<int> (pixelLogFrequencies.size()) != numPixels
+        || cachedPixelFrequencyBounds != bounds)
+    {
+        pixelLogFrequencies.resize (static_cast<size_t> (numPixels));
+
+        for (int pixel = 0; pixel < numPixels; ++pixel)
+        {
+            const auto frequency = xToFrequency (
+                bounds.getX() + static_cast<float> (pixel), bounds);
+            pixelLogFrequencies[static_cast<size_t> (pixel)] = std::log2 (frequency);
+        }
+
+        cachedPixelFrequencyBounds = bounds;
+    }
+
     auto& apvts = processor.getValueTreeState();
     const auto group = eq::getEditedParameterGroup (apvts);
 
@@ -780,9 +830,8 @@ void ResponseCurveComponent::timerCallback()
 
         for (int pixel = 0; pixel < numPixels; ++pixel)
         {
-            const auto frequency = xToFrequency (
-                bounds.getX() + static_cast<float> (pixel), bounds);
-            const auto octaveDistance = std::log2 (frequency) - centreLog;
+            const auto octaveDistance =
+                pixelLogFrequencies[static_cast<size_t> (pixel)] - centreLog;
             float influence = 0.0f;
 
             switch (bandSettings.type)
@@ -807,7 +856,7 @@ void ResponseCurveComponent::timerCallback()
                     break;
             }
 
-            rawReduction[static_cast<size_t> (pixel)] += reductionDb * influence;
+            rawGainReductionPixels[static_cast<size_t> (pixel)] += reductionDb * influence;
         }
     }
 
@@ -823,7 +872,7 @@ void ResponseCurveComponent::timerCallback()
         {
             const auto sourcePixel = juce::jlimit (0, numPixels - 1, pixel + offset);
             const auto weight = static_cast<float> (smoothingRadius + 1 - std::abs (offset));
-            weightedReduction += rawReduction[static_cast<size_t> (sourcePixel)] * weight;
+            weightedReduction += rawGainReductionPixels[static_cast<size_t> (sourcePixel)] * weight;
             totalWeight += weight;
         }
 
@@ -883,6 +932,8 @@ void ResponseCurveComponent::generateSpectrum()
         const auto smoothing = decibels > spectrumDecibels[bin] ? 0.55f : 0.16f;
         spectrumDecibels[bin] += smoothing * (decibels - spectrumDecibels[bin]);
     }
+
+    spectrumPathDirty = true;
 }
 
 ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProcessor& p)
@@ -890,6 +941,7 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
       audioProcessor (p),
       responseCurve (p)
 {
+    audioProcessor.setAnalyzerEnabled (true);
     setOpaque (true);
     setSize (920, 760);
 
@@ -1054,10 +1106,13 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
 
     setSelectedBand (selectedBand);
     updateModeControls();
-    startTimerHz (30);
+    startTimerHz (15);
 }
 
-ContourEQAudioProcessorEditor::~ContourEQAudioProcessorEditor() = default;
+ContourEQAudioProcessorEditor::~ContourEQAudioProcessorEditor()
+{
+    audioProcessor.setAnalyzerEnabled (false);
+}
 
 void ContourEQAudioProcessorEditor::paint (juce::Graphics& g)
 {

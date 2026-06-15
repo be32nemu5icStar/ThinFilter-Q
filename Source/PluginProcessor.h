@@ -35,6 +35,8 @@ public:
 
     juce::AudioProcessorValueTreeState& getValueTreeState() noexcept { return apvts; }
     double getCurrentSampleRate() const noexcept { return currentSampleRate; }
+    uint32_t getParameterRevision() const noexcept { return parameterRevision.load(); }
+    void setAnalyzerEnabled (bool shouldBeEnabled) noexcept;
     int pullAnalyzerSamples (float* destination, int maxSamples);
     float getBandGainReductionDb (
         int bandIndex,
@@ -64,14 +66,23 @@ private:
         Filter rightDetector;
         float envelopeSquared = 0.0f;
         float gainReductionDb = 0.0f;
+        float thresholdDecibels = -18.0f;
+        float attackCoefficient = 0.0f;
+        float releaseCoefficient = 0.0f;
+        float reductionSlope = 0.5f;
+        bool enabled = false;
         std::atomic<float> meterDb { 0.0f };
     };
 
     void parameterChanged (const juce::String&, float) override;
     void updateFilters();
-    void updateChain (MonoChain& chain,
-                      eq::ParameterGroup group,
-                      const std::array<float, eq::numBands>& gainReductionDb);
+    void updateDynamicSettings();
+    void updateGroupChains (
+        MonoChain& firstChain,
+        MonoChain* secondChain,
+        eq::ParameterGroup group,
+        const std::array<float, eq::numBands>& gainReductionDb,
+        bool dynamicBandsOnly);
     void updateDetectorFilters (eq::ParameterGroup group);
     void updateDynamicGainReduction (const juce::AudioBuffer<float>& detectorSource,
                                      eq::ParameterGroup group,
@@ -91,7 +102,11 @@ private:
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<bool> filtersNeedUpdate { true };
+    std::atomic<bool> dynamicSettingsNeedUpdate { true };
+    std::atomic<uint32_t> parameterRevision { 1 };
     double currentSampleRate = 44100.0;
+    std::array<std::array<eq::BandSettings, eq::numBands>, 3> cachedBandSettings;
+    std::array<bool, 3> groupHasDynamicBands {};
 
     MonoChain stereoLeftChain;
     MonoChain stereoRightChain;
@@ -104,6 +119,7 @@ private:
 
     juce::AbstractFifo analyzerFifo { analyzerFifoSize };
     std::array<float, analyzerFifoSize> analyzerSamples {};
+    std::atomic<int> analyzerClientCount { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ContourEQAudioProcessor)
 };

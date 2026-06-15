@@ -98,7 +98,10 @@ void ContourEQAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     midSideMix.setCurrentAndTargetValue (eq::isMidSideMode (apvts) ? 1.0f : 0.0f);
 
     filtersNeedUpdate.store (true);
+    dynamicSettingsNeedUpdate.store (true);
     updateFilters();
+    filtersNeedUpdate.store (false);
+    dynamicSettingsNeedUpdate.store (false);
 }
 
 void ContourEQAudioProcessor::releaseResources()
@@ -120,6 +123,8 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     if (filtersNeedUpdate.exchange (false))
         updateFilters();
+    else if (dynamicSettingsNeedUpdate.exchange (false))
+        updateDynamicSettings();
 
     for (auto channel = getTotalNumInputChannels(); channel < getTotalNumOutputChannels(); ++channel)
         buffer.clear (channel, 0, buffer.getNumSamples());
@@ -132,23 +137,37 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
     constexpr float inverseRootTwo = 0.70710678118f;
     const auto hasRightChannel = buffer.getNumChannels() > 1;
+    const auto midSideTarget = eq::isMidSideMode (apvts);
+    midSideMix.setTargetValue (midSideTarget ? 1.0f : 0.0f);
+    const auto isTransitioning = midSideMix.isSmoothing();
+    const auto processStereo = ! midSideTarget || isTransitioning;
+    const auto processMidSide = midSideTarget || isTransitioning;
 
-    for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+    if (processStereo)
     {
-        const auto left = buffer.getSample (0, sample);
-        const auto right = hasRightChannel ? buffer.getSample (1, sample) : left;
-        stereoBuffer.setSample (0, sample, left);
-        stereoBuffer.setSample (1, sample, right);
+        stereoBuffer.copyFrom (0, 0, buffer, 0, 0, buffer.getNumSamples());
 
         if (hasRightChannel)
-        {
-            midSideBuffer.setSample (0, sample, (left + right) * inverseRootTwo);
-            midSideBuffer.setSample (1, sample, (left - right) * inverseRootTwo);
-        }
+            stereoBuffer.copyFrom (1, 0, buffer, 1, 0, buffer.getNumSamples());
         else
+            stereoBuffer.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
+    }
+
+    if (processMidSide)
+    {
+        const auto* left = buffer.getReadPointer (0);
+        const auto* right = hasRightChannel ? buffer.getReadPointer (1) : left;
+        auto* mid = midSideBuffer.getWritePointer (0);
+        auto* side = midSideBuffer.getWritePointer (1);
+
+        for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
         {
-            midSideBuffer.setSample (0, sample, left);
-            midSideBuffer.setSample (1, sample, 0.0f);
+            mid[sample] = hasRightChannel
+                ? (left[sample] + right[sample]) * inverseRootTwo
+                : left[sample];
+            side[sample] = hasRightChannel
+                ? (left[sample] - right[sample]) * inverseRootTwo
+                : 0.0f;
         }
     }
 
@@ -157,46 +176,89 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     std::array<float, eq::numBands> midGainReduction {};
     std::array<float, eq::numBands> sideGainReduction {};
 
-    midSideMix.setTargetValue (eq::isMidSideMode (apvts) ? 1.0f : 0.0f);
-
     for (int startSample = 0; startSample < buffer.getNumSamples(); startSample += dynamicChunkSize)
     {
         const auto numSamples = juce::jmin (dynamicChunkSize, buffer.getNumSamples() - startSample);
-        updateDynamicGainReduction (stereoBuffer, eq::ParameterGroup::stereo,
-                                    0, 1, startSample, numSamples, stereoGainReduction);
-        updateDynamicGainReduction (midSideBuffer, eq::ParameterGroup::mid,
-                                    0, -1, startSample, numSamples, midGainReduction);
-        updateDynamicGainReduction (midSideBuffer, eq::ParameterGroup::side,
-                                    1, -1, startSample, numSamples, sideGainReduction);
 
-        updateChain (stereoLeftChain, eq::ParameterGroup::stereo, stereoGainReduction);
-        updateChain (stereoRightChain, eq::ParameterGroup::stereo, stereoGainReduction);
-        updateChain (midChain, eq::ParameterGroup::mid, midGainReduction);
-        updateChain (sideChain, eq::ParameterGroup::side, sideGainReduction);
+        if (processStereo)
+        {
+            if (groupHasDynamicBands[static_cast<size_t> (eq::ParameterGroup::stereo)])
+            {
+                updateDynamicGainReduction (stereoBuffer, eq::ParameterGroup::stereo,
+                                            0, hasRightChannel ? 1 : -1,
+                                            startSample, numSamples, stereoGainReduction);
+                updateGroupChains (stereoLeftChain,
+                                   hasRightChannel ? &stereoRightChain : nullptr,
+                                   eq::ParameterGroup::stereo, stereoGainReduction, true);
+            }
 
-        processChainChannel (stereoLeftChain, stereoBuffer, 0, startSample, numSamples);
-        processChainChannel (stereoRightChain, stereoBuffer, 1, startSample, numSamples);
-        processChainChannel (midChain, midSideBuffer, 0, startSample, numSamples);
-        processChainChannel (sideChain, midSideBuffer, 1, startSample, numSamples);
+            processChainChannel (stereoLeftChain, stereoBuffer, 0, startSample, numSamples);
+
+            if (hasRightChannel)
+                processChainChannel (stereoRightChain, stereoBuffer, 1, startSample, numSamples);
+        }
+
+        if (processMidSide)
+        {
+            if (groupHasDynamicBands[static_cast<size_t> (eq::ParameterGroup::mid)])
+            {
+                updateDynamicGainReduction (midSideBuffer, eq::ParameterGroup::mid,
+                                            0, -1, startSample, numSamples, midGainReduction);
+                updateGroupChains (midChain, nullptr, eq::ParameterGroup::mid,
+                                   midGainReduction, true);
+            }
+
+            if (groupHasDynamicBands[static_cast<size_t> (eq::ParameterGroup::side)])
+            {
+                updateDynamicGainReduction (midSideBuffer, eq::ParameterGroup::side,
+                                            1, -1, startSample, numSamples, sideGainReduction);
+                updateGroupChains (sideChain, nullptr, eq::ParameterGroup::side,
+                                   sideGainReduction, true);
+            }
+
+            processChainChannel (midChain, midSideBuffer, 0, startSample, numSamples);
+            processChainChannel (sideChain, midSideBuffer, 1, startSample, numSamples);
+        }
 
         for (int sample = startSample; sample < startSample + numSamples; ++sample)
         {
-            const auto mix = midSideMix.getNextValue();
-            const auto stereoLeft = stereoBuffer.getSample (0, sample);
-            const auto stereoRight = stereoBuffer.getSample (1, sample);
-            const auto mid = midSideBuffer.getSample (0, sample);
-            const auto side = midSideBuffer.getSample (1, sample);
-            const auto msLeft = hasRightChannel ? (mid + side) * inverseRootTwo : mid;
-            const auto msRight = (mid - side) * inverseRootTwo;
+            if (isTransitioning)
+            {
+                const auto mix = midSideMix.getNextValue();
+                const auto mid = midSideBuffer.getSample (0, sample);
+                const auto side = midSideBuffer.getSample (1, sample);
+                const auto msLeft = hasRightChannel ? (mid + side) * inverseRootTwo : mid;
+                const auto msRight = (mid - side) * inverseRootTwo;
+                buffer.setSample (0, sample, juce::jmap (
+                    mix, stereoBuffer.getSample (0, sample), msLeft));
 
-            buffer.setSample (0, sample, juce::jmap (mix, stereoLeft, msLeft));
+                if (hasRightChannel)
+                    buffer.setSample (1, sample, juce::jmap (
+                        mix, stereoBuffer.getSample (1, sample), msRight));
+            }
+            else if (processStereo)
+            {
+                buffer.setSample (0, sample, stereoBuffer.getSample (0, sample));
 
-            if (hasRightChannel)
-                buffer.setSample (1, sample, juce::jmap (mix, stereoRight, msRight));
+                if (hasRightChannel)
+                    buffer.setSample (1, sample, stereoBuffer.getSample (1, sample));
+            }
+            else
+            {
+                const auto mid = midSideBuffer.getSample (0, sample);
+                const auto side = midSideBuffer.getSample (1, sample);
+                buffer.setSample (0, sample, hasRightChannel
+                    ? (mid + side) * inverseRootTwo
+                    : mid);
+
+                if (hasRightChannel)
+                    buffer.setSample (1, sample, (mid - side) * inverseRootTwo);
+            }
         }
     }
 
-    pushAnalyzerSamples (buffer);
+    if (analyzerClientCount.load (std::memory_order_relaxed) > 0)
+        pushAnalyzerSamples (buffer);
 }
 
 bool ContourEQAudioProcessor::hasEditor() const
@@ -223,13 +285,33 @@ void ContourEQAudioProcessor::setStateInformation (const void* data, int sizeInB
         {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
             filtersNeedUpdate.store (true);
+            dynamicSettingsNeedUpdate.store (true);
         }
     }
 }
 
-void ContourEQAudioProcessor::parameterChanged (const juce::String&, float)
+void ContourEQAudioProcessor::parameterChanged (
+    const juce::String& parameterID,
+    float)
 {
-    filtersNeedUpdate.store (true);
+    const auto changesDynamicTopology = parameterID.endsWith ("Dynamic");
+    const auto isDynamicControl = changesDynamicTopology
+                               || parameterID.endsWith ("Threshold")
+                               || parameterID.endsWith ("Attack")
+                               || parameterID.endsWith ("Release")
+                               || parameterID.endsWith ("Ratio");
+
+    if (changesDynamicTopology)
+    {
+        filtersNeedUpdate.store (true);
+        dynamicSettingsNeedUpdate.store (true);
+    }
+    else if (isDynamicControl)
+        dynamicSettingsNeedUpdate.store (true);
+    else if (parameterID != eq::msModeParamID)
+        filtersNeedUpdate.store (true);
+
+    parameterRevision.fetch_add (1, std::memory_order_relaxed);
 }
 
 void ContourEQAudioProcessor::updateFilters()
@@ -237,32 +319,104 @@ void ContourEQAudioProcessor::updateFilters()
     if (currentSampleRate <= 0.0)
         return;
 
-    std::array<float, eq::numBands> noGainReduction {};
-    updateChain (stereoLeftChain, eq::ParameterGroup::stereo, noGainReduction);
-    updateChain (stereoRightChain, eq::ParameterGroup::stereo, noGainReduction);
-    updateChain (midChain, eq::ParameterGroup::mid, noGainReduction);
-    updateChain (sideChain, eq::ParameterGroup::side, noGainReduction);
-
     for (const auto group : { eq::ParameterGroup::stereo,
                               eq::ParameterGroup::mid,
                               eq::ParameterGroup::side })
+    {
+        for (int band = 0; band < eq::numBands; ++band)
+            cachedBandSettings[static_cast<size_t> (group)][static_cast<size_t> (band)]
+                = eq::getBandSettings (apvts, band, group);
+
         updateDetectorFilters (group);
+    }
+
+    updateDynamicSettings();
+    dynamicSettingsNeedUpdate.store (false);
+
+    std::array<float, eq::numBands> noGainReduction {};
+    updateGroupChains (stereoLeftChain, &stereoRightChain,
+                       eq::ParameterGroup::stereo, noGainReduction, false);
+    updateGroupChains (midChain, nullptr, eq::ParameterGroup::mid,
+                       noGainReduction, false);
+    updateGroupChains (sideChain, nullptr, eq::ParameterGroup::side,
+                       noGainReduction, false);
 }
 
-void ContourEQAudioProcessor::updateChain (
-    MonoChain& chain,
+void ContourEQAudioProcessor::updateDynamicSettings()
+{
+    for (const auto group : { eq::ParameterGroup::stereo,
+                              eq::ParameterGroup::mid,
+                              eq::ParameterGroup::side })
+    {
+        groupHasDynamicBands[static_cast<size_t> (group)] = false;
+
+        for (int band = 0; band < eq::numBands; ++band)
+        {
+            const auto dynamicSettings = eq::getDynamicSettings (apvts, band, group);
+            auto& state = dynamicBands[static_cast<size_t> (group)][static_cast<size_t> (band)];
+            state.enabled = dynamicSettings.enabled
+                         && cachedBandSettings[static_cast<size_t> (group)][static_cast<size_t> (band)].active
+                         && cachedBandSettings[static_cast<size_t> (group)][static_cast<size_t> (band)].enabled
+                         && eq::bandTypeUsesGain (
+                             cachedBandSettings[static_cast<size_t> (group)][static_cast<size_t> (band)].type);
+            groupHasDynamicBands[static_cast<size_t> (group)] |= state.enabled;
+            state.thresholdDecibels = dynamicSettings.thresholdDecibels;
+            state.attackCoefficient = std::exp (
+                -1.0f / (juce::jmax (0.0001f, dynamicSettings.attackMilliseconds * 0.001f)
+                         * static_cast<float> (currentSampleRate)));
+            state.releaseCoefficient = std::exp (
+                -1.0f / (juce::jmax (0.001f, dynamicSettings.releaseMilliseconds * 0.001f)
+                         * static_cast<float> (currentSampleRate)));
+            const auto ratio = eq::ratioForIndex (dynamicSettings.ratioIndex);
+            state.reductionSlope = 1.0f - 1.0f / ratio;
+
+            if (! state.enabled)
+            {
+                state.envelopeSquared = 0.0f;
+                state.gainReductionDb = 0.0f;
+                state.meterDb.store (0.0f, std::memory_order_relaxed);
+            }
+        }
+    }
+}
+
+void ContourEQAudioProcessor::updateGroupChains (
+    MonoChain& firstChain,
+    MonoChain* secondChain,
     eq::ParameterGroup group,
-    const std::array<float, eq::numBands>& gainReductionDb)
+    const std::array<float, eq::numBands>& gainReductionDb,
+    bool dynamicBandsOnly)
 {
     auto applyBand = [&] <size_t Index> ()
     {
-        auto settings = eq::getBandSettings (apvts, static_cast<int> (Index), group);
+        const auto& state = dynamicBands[static_cast<size_t> (group)][Index];
+
+        if (dynamicBandsOnly && ! state.enabled)
+            return;
+
+        auto settings = cachedBandSettings[static_cast<size_t> (group)][Index];
 
         if (eq::bandTypeUsesGain (settings.type))
             settings.gainDecibels -= gainReductionDb[Index];
 
-        *chain.template get<Index>().state = eq::makeCoefficientArray (settings, currentSampleRate);
-        chain.template setBypassed<Index> (! settings.active || ! settings.enabled);
+        const auto coefficients = eq::makeCoefficientArray (settings, currentSampleRate);
+        *firstChain.template get<Index>().state = coefficients;
+
+        if (secondChain != nullptr)
+            *secondChain->template get<Index>().state = coefficients;
+
+        if (! dynamicBandsOnly)
+        {
+            const auto isIdentityGainFilter = eq::bandTypeUsesGain (settings.type)
+                                           && std::abs (settings.gainDecibels) < 0.0001f
+                                           && ! state.enabled;
+            const auto bypassed = ! settings.active || ! settings.enabled
+                               || isIdentityGainFilter;
+            firstChain.template setBypassed<Index> (bypassed);
+
+            if (secondChain != nullptr)
+                secondChain->template setBypassed<Index> (bypassed);
+        }
     };
 
     applyBand.operator()<0>();
@@ -283,7 +437,8 @@ void ContourEQAudioProcessor::updateDetectorFilters (eq::ParameterGroup group)
 {
     for (int band = 0; band < eq::numBands; ++band)
     {
-        const auto settings = eq::getBandSettings (apvts, band, group);
+        const auto& settings =
+            cachedBandSettings[static_cast<size_t> (group)][static_cast<size_t> (band)];
         const auto frequency = juce::jlimit (20.0f, static_cast<float> (currentSampleRate * 0.49),
                                              settings.frequency);
         const auto q = juce::jmax (0.1f, settings.quality);
@@ -327,25 +482,11 @@ void ContourEQAudioProcessor::updateDynamicGainReduction (
     for (int band = 0; band < eq::numBands; ++band)
     {
         auto& state = dynamicBands[static_cast<size_t> (group)][static_cast<size_t> (band)];
-        const auto bandSettings = eq::getBandSettings (apvts, band, group);
-        const auto settings = eq::getDynamicSettings (apvts, band, group);
-        const auto canProcess = settings.enabled && bandSettings.active && bandSettings.enabled
-                             && eq::bandTypeUsesGain (bandSettings.type);
-
-        if (! canProcess)
+        if (! state.enabled)
         {
-            state.envelopeSquared = 0.0f;
-            state.gainReductionDb = 0.0f;
-            state.meterDb.store (0.0f);
             gainReductionDb[static_cast<size_t> (band)] = 0.0f;
             continue;
         }
-
-        const auto attackSeconds = juce::jmax (0.0001f, settings.attackMilliseconds * 0.001f);
-        const auto releaseSeconds = juce::jmax (0.001f, settings.releaseMilliseconds * 0.001f);
-        const auto attackCoefficient = std::exp (-1.0f / (attackSeconds * static_cast<float> (currentSampleRate)));
-        const auto releaseCoefficient = std::exp (-1.0f / (releaseSeconds * static_cast<float> (currentSampleRate)));
-        const auto ratio = eq::ratioForIndex (settings.ratioIndex);
 
         for (int sample = startSample; sample < startSample + numSamples; ++sample)
         {
@@ -357,18 +498,20 @@ void ContourEQAudioProcessor::updateDynamicGainReduction (
                 : left;
             const auto inputSquared = juce::jmax (left * left, right * right);
             const auto coefficient = inputSquared > state.envelopeSquared
-                ? attackCoefficient
-                : releaseCoefficient;
+                ? state.attackCoefficient
+                : state.releaseCoefficient;
 
             state.envelopeSquared = coefficient * state.envelopeSquared
                                   + (1.0f - coefficient) * inputSquared;
-            const auto levelDb = 10.0f * std::log10 (juce::jmax (state.envelopeSquared, 1.0e-12f));
-            const auto overThreshold = juce::jmax (0.0f, levelDb - settings.thresholdDecibels);
-            state.gainReductionDb = overThreshold * (1.0f - 1.0f / ratio);
         }
 
+        const auto levelDb = 10.0f * std::log10 (
+            juce::jmax (state.envelopeSquared, 1.0e-12f));
+        const auto overThreshold = juce::jmax (
+            0.0f, levelDb - state.thresholdDecibels);
+        state.gainReductionDb = overThreshold * state.reductionSlope;
         gainReductionDb[static_cast<size_t> (band)] = state.gainReductionDb;
-        state.meterDb.store (state.gainReductionDb);
+        state.meterDb.store (state.gainReductionDb, std::memory_order_relaxed);
     }
 }
 
@@ -393,7 +536,8 @@ float ContourEQAudioProcessor::getBandGainReductionDb (
     if (! juce::isPositiveAndBelow (bandIndex, eq::numBands))
         return 0.0f;
 
-    return dynamicBands[static_cast<size_t> (group)][static_cast<size_t> (bandIndex)].meterDb.load();
+    return dynamicBands[static_cast<size_t> (group)][static_cast<size_t> (bandIndex)]
+        .meterDb.load (std::memory_order_relaxed);
 }
 
 void ContourEQAudioProcessor::addParameterListeners()
@@ -406,7 +550,8 @@ void ContourEQAudioProcessor::addParameterListeners()
     {
         for (int band = 0; band < eq::numBands; ++band)
         {
-            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q" })
+            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q",
+                                        "Dynamic", "Threshold", "Attack", "Release", "Ratio" })
                 apvts.addParameterListener (eq::makeBandParamID (band, suffix, group), this);
         }
     }
@@ -422,9 +567,26 @@ void ContourEQAudioProcessor::removeParameterListeners()
     {
         for (int band = 0; band < eq::numBands; ++band)
         {
-            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q" })
+            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q",
+                                        "Dynamic", "Threshold", "Attack", "Release", "Ratio" })
                 apvts.removeParameterListener (eq::makeBandParamID (band, suffix, group), this);
         }
+    }
+}
+
+void ContourEQAudioProcessor::setAnalyzerEnabled (bool shouldBeEnabled) noexcept
+{
+    if (shouldBeEnabled)
+    {
+        analyzerClientCount.fetch_add (1, std::memory_order_relaxed);
+    }
+    else
+    {
+        const auto previous = analyzerClientCount.fetch_sub (1, std::memory_order_relaxed);
+        jassert (previous > 0);
+
+        if (previous <= 1)
+            analyzerClientCount.store (0, std::memory_order_relaxed);
     }
 }
 
