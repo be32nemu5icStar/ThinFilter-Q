@@ -9,6 +9,7 @@ const auto textColour = juce::Colour (0xff191919);
 const auto accentColour = juce::Colour (0xff59c3c3);
 const auto curveColour = juce::Colour (0xff111111);
 const auto inactiveColour = juce::Colour (0xff7c756b);
+const auto checkboxColour = juce::Colour (0xff8b5e3c);
 const auto glassHighlightColour = juce::Colour (0xffffffff);
 constexpr float minGain = -24.0f;
 constexpr float maxGain = 24.0f;
@@ -92,9 +93,7 @@ public:
 
     juce::Font getLabelFont (juce::Label& label) override
     {
-        return serifFont (label.getHeight() > 0
-                              ? juce::jmin (16.0f, static_cast<float> (label.getHeight()) * 0.72f)
-                              : 15.0f);
+        return label.getFont();
     }
 
     juce::Font getPopupMenuFont() override
@@ -111,7 +110,9 @@ public:
         juce::Slider::SliderLayout layout;
         layout.textBoxBounds = bounds.removeFromBottom (textBoxHeight)
                                      .withSizeKeepingCentre (textBoxWidth, textBoxHeight);
-        layout.sliderBounds = bounds.reduced (4, 0);
+        layout.sliderBounds = slider.getComponentID() == ratioSliderComponentID
+            ? bounds.withTrimmedTop (10).reduced (4, 0)
+            : bounds.reduced (4, 0);
         return layout;
     }
 
@@ -125,11 +126,12 @@ public:
                            float rotaryEndAngle,
                            juce::Slider& slider) override
     {
-        const auto area = juce::Rectangle<float> (static_cast<float> (x),
-                                                 static_cast<float> (y),
-                                                 static_cast<float> (width),
-                                                 static_cast<float> (height))
-                              .reduced (11.0f, 6.0f);
+        auto area = juce::Rectangle<float> (static_cast<float> (x),
+                                            static_cast<float> (y),
+                                            static_cast<float> (width),
+                                            static_cast<float> (height))
+                        .reduced (11.0f, 6.0f);
+
         const auto diameter = juce::jmin (area.getWidth(), area.getHeight());
         const auto knob = area.withSizeKeepingCentre (diameter, diameter);
         const auto centre = knob.getCentre();
@@ -181,28 +183,22 @@ public:
 
         if (slider.getComponentID() == ratioSliderComponentID)
         {
-            g.setColour (textColour.withAlpha (0.76f * enabledAlpha));
-            g.setFont (serifFont (9.0f, juce::Font::bold));
-
-            const std::array<juce::String, 3> labels { "2:1", "4:1", "10:1" };
             const std::array<float, 3> angles {
                 rotaryStartAngle,
                 (rotaryStartAngle + rotaryEndAngle) * 0.5f,
                 rotaryEndAngle
             };
-            const auto labelRadius = arcRadius + 7.0f;
+            const auto dotRadius = arcRadius + 16.0f;
+            const auto dotSize = 4.6f;
 
-            for (size_t i = 0; i < labels.size(); ++i)
+            g.setColour (checkboxColour.withAlpha (0.68f * enabledAlpha));
+
+            for (auto markerAngle : angles)
             {
-                const auto labelCentre = juce::Point<float> (
-                    centre.x + std::sin (angles[i]) * labelRadius,
-                    centre.y - std::cos (angles[i]) * labelRadius);
-                g.drawFittedText (labels[i],
-                                  juce::Rectangle<float> (32.0f, 12.0f)
-                                      .withCentre (labelCentre)
-                                      .toNearestInt(),
-                                  juce::Justification::centred,
-                                  1);
+                const auto dotCentre = juce::Point<float> (
+                    centre.x + std::sin (markerAngle) * dotRadius,
+                    centre.y - std::cos (markerAngle) * dotRadius);
+                g.fillEllipse (juce::Rectangle<float> (dotSize, dotSize).withCentre (dotCentre));
             }
         }
     }
@@ -393,9 +389,47 @@ ResponseCurveComponent::ResponseCurveComponent (ContourEQAudioProcessor& p)
 void ResponseCurveComponent::paint (juce::Graphics& g)
 {
     auto bounds = getPlotBounds();
+    const auto panelBounds = getLocalBounds().toFloat()
+                                 .reduced (3.0f, 2.0f)
+                                 .withTrimmedBottom (7.0f);
+    constexpr auto panelCornerRadius = 18.0f;
 
-    g.setColour (panelColour);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 18.0f);
+    for (int i = 3; i >= 0; --i)
+    {
+        const auto spread = static_cast<float> (i) * 1.8f;
+        const auto alpha = 0.018f + static_cast<float> (3 - i) * 0.012f;
+        g.setColour (juce::Colours::black.withAlpha (alpha));
+        g.fillRoundedRectangle (panelBounds.translated (0.8f, 5.4f + spread * 0.45f)
+                                           .expanded (spread * 0.35f, spread * 0.52f),
+                                panelCornerRadius + spread);
+    }
+
+    juce::ColourGradient panelGradient (
+        panelColour.interpolatedWith (glassHighlightColour, 0.28f),
+        panelBounds.getX(), panelBounds.getY(),
+        panelColour.interpolatedWith (gridColour, 0.18f),
+        panelBounds.getX(), panelBounds.getBottom(),
+        false);
+    panelGradient.addColour (0.24, panelColour.interpolatedWith (glassHighlightColour, 0.12f));
+    panelGradient.addColour (0.76, panelColour);
+
+    g.setGradientFill (panelGradient);
+    g.fillRoundedRectangle (panelBounds, panelCornerRadius);
+
+    g.setColour (glassHighlightColour.withAlpha (0.42f));
+    g.drawRoundedRectangle (panelBounds.reduced (0.8f), panelCornerRadius - 0.8f, 1.25f);
+    g.setColour (gridColour.withAlpha (0.38f));
+    g.drawRoundedRectangle (panelBounds.reduced (1.8f), panelCornerRadius - 1.8f, 0.8f);
+
+    juce::Path topGloss;
+    topGloss.addRoundedRectangle (panelBounds.reduced (5.0f).withTrimmedBottom (panelBounds.getHeight() * 0.66f),
+                                  panelCornerRadius - 6.0f);
+    juce::ColourGradient glossGradient (
+        glassHighlightColour.withAlpha (0.24f), panelBounds.getX(), panelBounds.getY() + 5.0f,
+        glassHighlightColour.withAlpha (0.015f), panelBounds.getX(), panelBounds.getY() + panelBounds.getHeight() * 0.34f,
+        false);
+    g.setGradientFill (glossGradient);
+    g.fillPath (topGloss);
 
     g.setColour (textColour.withAlpha (0.62f));
     g.setFont (serifFont (11.0f));
@@ -459,7 +493,18 @@ void ResponseCurveComponent::paint (juce::Graphics& g)
         const auto label = frequency >= 1000.0f
             ? juce::String (frequency / 1000.0f, frequency == 1000.0f ? 0 : 1) + "k"
             : juce::String (juce::roundToInt (frequency));
-        g.drawFittedText (label, juce::Rectangle<int> (juce::roundToInt (x - 20.0f), juce::roundToInt (bounds.getBottom() - 20.0f), 40, 16), juce::Justification::centred, 1);
+        constexpr auto labelWidth = 48;
+        const auto labelX = juce::jlimit (juce::roundToInt (bounds.getX()),
+                                          juce::roundToInt (bounds.getRight()) - labelWidth,
+                                          juce::roundToInt (x - static_cast<float> (labelWidth) * 0.5f));
+
+        g.drawFittedText (label,
+                          juce::Rectangle<int> (labelX,
+                                                juce::roundToInt (bounds.getBottom() - 20.0f),
+                                                labelWidth,
+                                                16),
+                          juce::Justification::centred,
+                          1);
     }
 
     auto response = createResponsePath (bounds);
@@ -832,26 +877,26 @@ void ResponseCurveComponent::drawGainReductionOverlay (
 
     const auto glass = juce::Colour (0xffdce3e8);
     juce::ColourGradient fillGradient (
-        glass.withAlpha (0.24f), bounds.getX(), baselineY,
-        glass.withAlpha (0.045f), bounds.getX(), baselineY + 76.0f,
+        glass.withAlpha (0.312f), bounds.getX(), baselineY,
+        glass.withAlpha (0.0585f), bounds.getX(), baselineY + 76.0f,
         false);
-    fillGradient.addColour (0.34, glass.withAlpha (0.14f));
-    fillGradient.addColour (0.78, glass.withAlpha (0.065f));
+    fillGradient.addColour (0.34, glass.withAlpha (0.182f));
+    fillGradient.addColour (0.78, glass.withAlpha (0.0845f));
     g.setGradientFill (fillGradient);
     g.fillPath (fill);
 
     // Broad translucent strokes give the edge a soft refracted-glass halo.
-    g.setColour (glass.withAlpha (0.055f));
+    g.setColour (glass.withAlpha (0.0715f));
     g.strokePath (curve, juce::PathStrokeType (8.0f, juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
-    g.setColour (glass.withAlpha (0.13f));
+    g.setColour (glass.withAlpha (0.169f));
     g.strokePath (curve, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
-    g.setColour (juce::Colours::white.withAlpha (0.46f));
+    g.setColour (juce::Colour (0xffc9cfd4).withAlpha (0.598f));
     g.strokePath (curve, juce::PathStrokeType (1.15f, juce::PathStrokeType::curved,
                                                juce::PathStrokeType::rounded));
 
-    g.setColour (glass.withAlpha (0.18f));
+    g.setColour (glass.withAlpha (0.234f));
     g.drawHorizontalLine (juce::roundToInt (baselineY), bounds.getX(), bounds.getRight());
 }
 
@@ -1152,9 +1197,11 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
     setOpaque (true);
     setSize (920, 760);
 
-    titleLabel.setText ("ContourEQ", juce::dontSendNotification);
+    titleLabel.setText ("ThingEQ", juce::dontSendNotification);
     titleLabel.setColour (juce::Label::textColourId, textColour);
-    titleLabel.setFont (serifFont (28.0f, juce::Font::bold));
+    titleLabel.setFont (serifFont (43.0f, juce::Font::bold));
+    titleLabel.setJustificationType (juce::Justification::centred);
+    titleLabel.setMinimumHorizontalScale (0.82f);
 
     subtitleLabel.setText ("An Easy EQ For U", juce::dontSendNotification  );
     subtitleLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.72f));
@@ -1169,8 +1216,8 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
     frequencyLabel.setText ("Frequency", juce::dontSendNotification);
     gainLabel.setText ("Gain", juce::dontSendNotification);
     qLabel.setText ("Q", juce::dontSendNotification);
-    analyzerLabel.setText ("Spectrum", juce::dontSendNotification);
-    precisionLabel.setText ("Precision", juce::dontSendNotification);
+    analyzerLabel.setText ("Spectrum Precision", juce::dontSendNotification);
+    precisionLabel.setText ({}, juce::dontSendNotification);
     dynamicLabel.setText ("DYNAMIC EQ", juce::dontSendNotification);
     dynamicLabel.setFont (serifFont (13.0f, juce::Font::bold));
     thresholdLabel.setText ("Threshold", juce::dontSendNotification);
@@ -1185,6 +1232,8 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
     modeLabel.setText ("MODE", juce::dontSendNotification);
     modeLabel.setColour (juce::Label::textColourId, textColour.withAlpha (0.8f));
     midSideModeButton.setColour (juce::ToggleButton::textColourId, textColour);
+    midSideModeButton.setColour (juce::ToggleButton::tickColourId, checkboxColour);
+    midSideModeButton.setColour (juce::ToggleButton::tickDisabledColourId, checkboxColour.withAlpha (0.72f));
     midSideChannelBox.addItem ("Mid", 1);
     midSideChannelBox.addItem ("Side", 2);
     midSideChannelBox.addListener (this);
@@ -1236,6 +1285,7 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
     ratioSlider.setComponentID (ratioSliderComponentID);
     ratioSlider.setRange (0.0, 2.0, 1.0);
     ratioSlider.setNumDecimalPlacesToDisplay (0);
+    ratioSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 20);
     ratioSlider.textFromValueFunction = [] (double value)
     {
         return ratioTextForValue (value);
@@ -1287,6 +1337,8 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
 
     enabledButton.setColour (juce::ToggleButton::textColourId, textColour);
     dynamicButton.setColour (juce::ToggleButton::textColourId, textColour);
+    dynamicButton.setColour (juce::ToggleButton::tickColourId, checkboxColour);
+    dynamicButton.setColour (juce::ToggleButton::tickDisabledColourId, checkboxColour.withAlpha (0.72f));
 
     auto& apvts = audioProcessor.getValueTreeState();
     midSideModeAttachment = std::make_unique<ButtonAttachment> (
@@ -1328,8 +1380,45 @@ void ContourEQAudioProcessorEditor::paint (juce::Graphics& g)
     g.fillAll (backgroundColour);
 
     auto controlArea = getLocalBounds().removeFromBottom (315).reduced (20, 0);
-    g.setColour (panelColour.withAlpha (0.96f));
-    g.fillRoundedRectangle (controlArea.toFloat().reduced (0.0f, 10.0f), 22.0f);
+    const auto panelBounds = controlArea.toFloat().reduced (0.0f, 10.0f);
+    constexpr auto panelCornerRadius = 22.0f;
+
+    for (int i = 3; i >= 0; --i)
+    {
+        const auto spread = static_cast<float> (i) * 2.0f;
+        const auto alpha = 0.014f + static_cast<float> (3 - i) * 0.01f;
+        g.setColour (juce::Colours::black.withAlpha (alpha));
+        g.fillRoundedRectangle (panelBounds.translated (0.0f, 5.5f + spread * 0.42f)
+                                           .expanded (spread * 0.45f, spread * 0.5f),
+                                panelCornerRadius + spread);
+    }
+
+    juce::ColourGradient panelGradient (
+        panelColour.interpolatedWith (glassHighlightColour, 0.22f),
+        panelBounds.getX(), panelBounds.getY(),
+        panelColour.interpolatedWith (gridColour, 0.22f),
+        panelBounds.getX(), panelBounds.getBottom(),
+        false);
+    panelGradient.addColour (0.18, panelColour.interpolatedWith (glassHighlightColour, 0.12f));
+    panelGradient.addColour (0.62, panelColour.withAlpha (0.98f));
+
+    g.setGradientFill (panelGradient);
+    g.fillRoundedRectangle (panelBounds, panelCornerRadius);
+
+    g.setColour (glassHighlightColour.withAlpha (0.34f));
+    g.drawRoundedRectangle (panelBounds.reduced (0.7f), panelCornerRadius - 0.7f, 1.15f);
+    g.setColour (gridColour.withAlpha (0.32f));
+    g.drawRoundedRectangle (panelBounds.reduced (1.8f), panelCornerRadius - 1.8f, 0.75f);
+
+    juce::Path topSheen;
+    topSheen.addRoundedRectangle (panelBounds.reduced (7.0f).withTrimmedBottom (panelBounds.getHeight() * 0.72f),
+                                  panelCornerRadius - 8.0f);
+    juce::ColourGradient sheenGradient (
+        glassHighlightColour.withAlpha (0.19f), panelBounds.getX(), panelBounds.getY() + 6.0f,
+        glassHighlightColour.withAlpha (0.02f), panelBounds.getX(), panelBounds.getY() + panelBounds.getHeight() * 0.28f,
+        false);
+    g.setGradientFill (sheenGradient);
+    g.fillPath (topSheen);
 }
 
 void ContourEQAudioProcessorEditor::resized()
@@ -1337,7 +1426,7 @@ void ContourEQAudioProcessorEditor::resized()
     auto bounds = getLocalBounds().reduced (20);
     auto header = bounds.removeFromTop (56);
 
-    titleLabel.setBounds (header.removeFromLeft (150));
+    titleLabel.setBounds (header.removeFromLeft (190));
     modeLabel.setBounds (header.removeFromLeft (44));
     midSideModeButton.setBounds (header.removeFromLeft (58).reduced (0, 13));
     midSideChannelBox.setBounds (header.removeFromLeft (82).reduced (2, 13));
@@ -1345,15 +1434,15 @@ void ContourEQAudioProcessorEditor::resized()
     auto analyzerArea = header.removeFromRight (250);
     subtitleLabel.setBounds (header.reduced (0, 16));
 
-    analyzerLabel.setBounds (analyzerArea.removeFromLeft (74));
-    precisionLabel.setBounds (analyzerArea.removeFromLeft (66));
+    analyzerLabel.setBounds (analyzerArea.removeFromLeft (132));
+    precisionLabel.setBounds ({});
     precisionBox.setBounds (analyzerArea.removeFromLeft (90).reduced (0, 13));
 
     auto controlsArea = bounds.removeFromBottom (305);
     responseCurve.setBounds (bounds);
 
     controlsArea.reduce (16, 16);
-    controlsArea.removeFromTop (8);
+    controlsArea.removeFromTop (18);
     auto staticControls = controlsArea.removeFromTop (137);
     controlsArea.removeFromTop (12);
 
@@ -1411,7 +1500,11 @@ void ContourEQAudioProcessorEditor::resized()
     releaseLabel.setBounds (releaseArea.removeFromTop (16));
     releaseSlider.setBounds (releaseArea.reduced (8, 0));
     ratioLabel.setBounds (ratioArea.removeFromTop (16));
-    ratioSlider.setBounds (ratioArea.reduced (8, 0));
+    auto ratioSliderArea = ratioArea.reduced (8, 0);
+    ratioSliderArea.setY (ratioSliderArea.getY() - 10);
+    ratioSliderArea.setHeight (ratioSliderArea.getHeight() + 10);
+    ratioSlider.setBounds (ratioSliderArea);
+    ratioSlider.toFront (false);
 }
 
 void ContourEQAudioProcessorEditor::comboBoxChanged (juce::ComboBox* comboBoxThatHasChanged)
@@ -1502,9 +1595,10 @@ void ContourEQAudioProcessorEditor::updateControlLabels()
     const auto group = eq::getEditedParameterGroup (audioProcessor.getValueTreeState());
     const auto settings = eq::getBandSettings (audioProcessor.getValueTreeState(), selectedBand, group);
     const auto colour = bandColour (selectedBand);
+    const auto colourText = colour.toDisplayString (false).toUpperCase();
 
     selectedBandColourLabel.setText (eq::groupName (group) + "  Band "
-                                     + juce::String (selectedBand + 1),
+                                     + juce::String (selectedBand + 1) ,
                                      juce::dontSendNotification);
     selectedBandColourLabel.setColour (juce::Label::backgroundColourId, colour);
     selectedBandColourLabel.setColour (juce::Label::textColourId,

@@ -116,7 +116,7 @@ inline juce::NormalisableRange<float> releaseRange()
 
 inline juce::StringArray ratioChoices()
 {
-    return { "Low  2:1", "Mid  4:1", "High  10:1" };
+    return { "2:1", "4:1", "10:1" };
 }
 
 inline float ratioForIndex (int ratioIndex)
