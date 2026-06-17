@@ -4,6 +4,9 @@
 *.xcuserstate
 xcuserdata/
 
+# Local diagnostic reports
+diagnostics.html
+
 # Build outputs
 Builds/
 build/

@@ -143,11 +143,10 @@ private:
     void setSelectedBand (int newBandIndex);
     void updateControlLabels();
     void refreshBandList();
-    void updateSpectrumColour();
-    void styleAnalyzerEditor (juce::TextEditor& editor);
     void updateModeControls();
     void timerCallback() override;
 
+    std::unique_ptr<juce::LookAndFeel_V4> serifLookAndFeel;
     ContourEQAudioProcessor& audioProcessor;
     ResponseCurveComponent responseCurve;
 
@@ -160,9 +159,6 @@ private:
     juce::Label gainLabel;
     juce::Label qLabel;
     juce::Label analyzerLabel;
-    juce::Label redLabel;
-    juce::Label greenLabel;
-    juce::Label blueLabel;
     juce::Label precisionLabel;
     juce::Label dynamicLabel;
     juce::Label thresholdLabel;
@@ -184,12 +180,9 @@ private:
     ContinuousRotarySlider thresholdSlider;
     ContinuousRotarySlider attackSlider;
     ContinuousRotarySlider releaseSlider;
-    juce::ComboBox ratioBox;
+    ContinuousRotarySlider ratioSlider;
     juce::ComboBox midSideChannelBox;
     juce::ToggleButton midSideModeButton { "M/S" };
-    juce::TextEditor redEditor;
-    juce::TextEditor greenEditor;
-    juce::TextEditor blueEditor;
 
     int selectedBand = 2;
 
@@ -202,7 +195,7 @@ private:
     std::unique_ptr<SliderAttachment> thresholdAttachment;
     std::unique_ptr<SliderAttachment> attackAttachment;
     std::unique_ptr<SliderAttachment> releaseAttachment;
-    std::unique_ptr<ComboBoxAttachment> ratioAttachment;
+    std::unique_ptr<SliderAttachment> ratioAttachment;
     std::unique_ptr<ButtonAttachment> midSideModeAttachment;
     std::unique_ptr<ComboBoxAttachment> midSideChannelAttachment;
 
