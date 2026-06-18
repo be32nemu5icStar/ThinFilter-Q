@@ -6,6 +6,8 @@ xcuserdata/
 
 # Local diagnostic reports
 diagnostics.html
+docs/Memory.md
+docs/Develope.md
 
 # Build outputs
 Builds/

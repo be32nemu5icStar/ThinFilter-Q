@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT id="CtEq01" name="ContourEQ" projectType="audioplug" version="0.1.0"
-              bundleIdentifier="com.bestunemusic.contoureq" companyName="Bestune Music"
+<JUCERPROJECT id="CtEq01" name="ThingEQ" projectType="audioplug" version="1.0.2"
+              bundleIdentifier="com.bestunemusic.thingeq" companyName="Bestune Music"
               useAppConfig="0" addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1"
-              pluginFormats="buildVST3" pluginCharacteristicsValue="" pluginName="ContourEQ"
+              pluginFormats="buildVST3" pluginCharacteristicsValue="" pluginName="ThingEQ"
               pluginDescription="Parametric EQ prototype" pluginManufacturer="Bestune Music"
-              pluginManufacturerCode="Btmu" pluginCode="Cteq" pluginChannelConfigs="{1,1}, {2,2}"
+              pluginManufacturerCode="Btmu" pluginCode="ThEQ" pluginChannelConfigs="{1,1}, {2,2}"
               pluginVST3Category="Fx" pluginAUIsSandboxSafe="1">
-  <MAINGROUP id="mainGroup" name="ContourEQ">
+  <MAINGROUP id="mainGroup" name="ThingEQ">
     <GROUP id="sourceGroup" name="Source">
       <FILE id="file1" name="PluginProcessor.h" compile="0" resource="0"
             file="Source/PluginProcessor.h"/>
@@ -41,8 +41,8 @@
   <EXPORTFORMATS>
     <XCODE_MAC targetFolder="Builds/MacOSX">
       <CONFIGURATIONS>
-        <CONFIGURATION isDebug="1" name="Debug" targetName="ContourEQ"/>
-        <CONFIGURATION isDebug="0" name="Release" targetName="ContourEQ"/>
+        <CONFIGURATION isDebug="1" name="Debug" targetName="ThingEQ"/>
+        <CONFIGURATION isDebug="0" name="Release" targetName="ThingEQ"/>
       </CONFIGURATIONS>
       <MODULEPATHS>
         <MODULEPATH id="juce_audio_basics" path="/Users/bestunemusic/Documents/JUCE/modules"/>

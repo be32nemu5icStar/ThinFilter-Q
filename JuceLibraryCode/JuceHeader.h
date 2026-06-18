@@ -42,7 +42,7 @@
 #if ! JUCE_DONT_DECLARE_PROJECTINFO
 namespace ProjectInfo
 {
-    const char* const  projectName    = "ContourEQ";
+    const char* const  projectName    = "ThingEQ";
     const char* const  companyName    = "Bestune Music";
     const char* const  versionString  = "0.1.0";
     const int          versionNumber  = 0x100;

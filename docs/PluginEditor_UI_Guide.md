@@ -251,8 +251,6 @@ frequencyAttachment = ...
 - `updateControlLabels()`：根据当前 band 更新颜色、控件启用状态、动态 EQ 可用状态。
 - `timerCallback()`：定时刷新 gain reduction 数值。
 - `updateModeControls()`：Stereo 和 M/S 模式切换时刷新 UI。
-- `updateSpectrumColour()`：读取 RGB 输入框，修改频谱颜色。
-- `styleAnalyzerEditor()`：统一设置 RGB 输入框样式。
 
 ## PluginEditor.h 里对应的控件
 
@@ -262,11 +260,10 @@ frequencyAttachment = ...
 
 - `responseCurve`：上方 EQ 图。
 - `titleLabel` / `subtitleLabel`：标题和副标题。
-- `selectedBandBox` / `typeBox` / `ratioBox` / `precisionBox`：下拉框。
+- `selectedBandBox` / `typeBox` / `precisionBox`：下拉框。
 - `enabledButton` / `dynamicButton` / `midSideModeButton`：开关按钮。
 - `frequencySlider` / `gainSlider` / `qSlider`：主旋钮。
-- `thresholdSlider` / `attackSlider` / `releaseSlider`：动态 EQ 旋钮。
-- `redEditor` / `greenEditor` / `blueEditor`：频谱颜色 RGB 输入框。
+- `thresholdSlider` / `attackSlider` / `releaseSlider` / `ratioSlider`：动态 EQ 旋钮。
 - `serifLookAndFeel`：当前自定义衬线字体外观。
 
 ## 改 UI 时的推荐顺序

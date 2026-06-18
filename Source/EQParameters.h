@@ -8,9 +8,11 @@ namespace eq
 {
 constexpr int numInitialBands = 5;
 constexpr int numBands = 12;
+constexpr int maxCutFilterStages = 4;
 
 inline constexpr auto msModeParamID = "MSMode";
 inline constexpr auto msEditChannelParamID = "MSEditChannel";
+inline constexpr auto deltaModeParamID = "DeltaMode";
 
 enum class ParameterGroup
 {
@@ -36,6 +38,7 @@ struct BandSettings
     float frequency = 1000.0f;
     float gainDecibels = 0.0f;
     float quality = 1.0f;
+    int slopeIndex = 1;
 };
 
 struct DynamicSettings
@@ -119,10 +122,26 @@ inline juce::StringArray ratioChoices()
     return { "2:1", "4:1", "10:1" };
 }
 
+inline juce::StringArray slopeChoices()
+{
+    return { "6 dB/oct", "12 dB/oct", "18 dB/oct", "24 dB/oct", "48 dB/oct" };
+}
+
 inline float ratioForIndex (int ratioIndex)
 {
     constexpr std::array<float, 3> ratios { 2.0f, 4.0f, 10.0f };
     return ratios[static_cast<size_t> (juce::jlimit (0, 2, ratioIndex))];
+}
+
+inline int cutSlopeForIndex (int slopeIndex)
+{
+    constexpr std::array<int, 5> slopes { 6, 12, 18, 24, 48 };
+    return slopes[static_cast<size_t> (juce::jlimit (0, 4, slopeIndex))];
+}
+
+inline bool bandTypeUsesSlope (BandType type)
+{
+    return type == BandType::lowCut || type == BandType::highCut;
 }
 
 inline juce::String typeToString (BandType type)
@@ -163,6 +182,11 @@ inline bool isMidSideMode (const juce::AudioProcessorValueTreeState& apvts) noex
     return readParameter (apvts, msModeParamID, 0.0f) > 0.5f;
 }
 
+inline bool isDeltaMode (const juce::AudioProcessorValueTreeState& apvts) noexcept
+{
+    return readParameter (apvts, deltaModeParamID, 0.0f) > 0.5f;
+}
+
 inline ParameterGroup getEditedParameterGroup (
     const juce::AudioProcessorValueTreeState& apvts) noexcept
 {
@@ -188,6 +212,8 @@ inline BandSettings getBandSettings (
     settings.frequency = readParameter (apvts, makeBandParamID (bandIndex, "Freq", group), 1000.0f);
     settings.gainDecibels = readParameter (apvts, makeBandParamID (bandIndex, "Gain", group), 0.0f);
     settings.quality = readParameter (apvts, makeBandParamID (bandIndex, "Q", group), 0.71f);
+    settings.slopeIndex = juce::jlimit (0, 4, static_cast<int> (readParameter (
+        apvts, makeBandParamID (bandIndex, "Slope", group), 1.0f)));
     return settings;
 }
 
@@ -226,7 +252,8 @@ inline void addBandParameters (
     int band,
     ParameterGroup group,
     const juce::StringArray& types,
-    const juce::StringArray& ratios)
+    const juce::StringArray& ratios,
+    const juce::StringArray& slopes)
 {
     const auto prefix = groupName (group) + " Band " + juce::String (band + 1) + " ";
 
@@ -259,6 +286,8 @@ inline void addBandParameters (
         {
             return juce::String (value, 2);
         })));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        id ("Slope"), prefix + "Slope", slopes, 1));
     layout.add (std::make_unique<juce::AudioParameterBool> (
         id ("Dynamic"), prefix + "Dynamic", false));
     layout.add (std::make_unique<juce::AudioParameterFloat> (
@@ -279,16 +308,19 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     auto types = bandTypeChoices();
     auto ratios = ratioChoices();
+    auto slopes = slopeChoices();
 
     layout.add (std::make_unique<juce::AudioParameterBool> (
         msModeParamID, "Mid Side Mode", false));
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         msEditChannelParamID, "Mid Side Edit Channel",
         juce::StringArray { "Mid", "Side" }, 0));
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        deltaModeParamID, "Delta Mode", false));
 
     for (const auto group : { ParameterGroup::stereo, ParameterGroup::mid, ParameterGroup::side })
         for (int band = 0; band < numBands; ++band)
-            addBandParameters (layout, band, group, types, ratios);
+            addBandParameters (layout, band, group, types, ratios, slopes);
 
     return layout;
 }
@@ -323,8 +355,46 @@ inline std::array<float, 6> makeCoefficientArray (const BandSettings& settings, 
     return CoefficientArray::makePeakFilter (sampleRate, frequency, q, gain);
 }
 
+inline Coefficients::Ptr makeCutStageCoefficients (
+    const BandSettings& settings,
+    double sampleRate,
+    int stageIndex)
+{
+    const auto frequency = juce::jlimit (
+        20.0f,
+        static_cast<float> (sampleRate * 0.49),
+        settings.frequency);
+    const auto q = juce::jmax (0.1f, settings.quality);
+    const auto slope = cutSlopeForIndex (settings.slopeIndex);
+
+    if (! bandTypeUsesSlope (settings.type)
+        || stageIndex < 0
+        || stageIndex >= maxCutFilterStages
+        || (slope == 6 && stageIndex > 0)
+        || (slope == 12 && stageIndex > 0)
+        || (slope == 18 && stageIndex > 1)
+        || (slope == 24 && stageIndex > 1))
+        return nullptr;
+
+    if (settings.type == BandType::lowCut)
+    {
+        if ((slope == 6 && stageIndex == 0) || (slope == 18 && stageIndex == 0))
+            return Coefficients::makeFirstOrderHighPass (sampleRate, frequency);
+
+        return Coefficients::makeHighPass (sampleRate, frequency, q);
+    }
+
+    if ((slope == 6 && stageIndex == 0) || (slope == 18 && stageIndex == 0))
+        return Coefficients::makeFirstOrderLowPass (sampleRate, frequency);
+
+    return Coefficients::makeLowPass (sampleRate, frequency, q);
+}
+
 inline Coefficients::Ptr makeCoefficients (const BandSettings& settings, double sampleRate)
 {
+    if (auto coefficients = makeCutStageCoefficients (settings, sampleRate, 0))
+        return coefficients;
+
     return Coefficients::Ptr (new Coefficients (makeCoefficientArray (settings, sampleRate)));
 }
 
@@ -333,7 +403,21 @@ inline float magnitudeForBand (const BandSettings& settings, double sampleRate, 
     if (! settings.active || ! settings.enabled)
         return 1.0f;
 
-    auto coefficients = makeCoefficients (settings, sampleRate);
-    return static_cast<float> (coefficients->getMagnitudeForFrequency (frequency, sampleRate));
+    float magnitude = 1.0f;
+
+    for (int stage = 0; stage < maxCutFilterStages; ++stage)
+    {
+        auto coefficients = stage == 0
+            ? makeCoefficients (settings, sampleRate)
+            : makeCutStageCoefficients (settings, sampleRate, stage);
+
+        if (coefficients == nullptr)
+            continue;
+
+        magnitude *= static_cast<float> (
+            coefficients->getMagnitudeForFrequency (frequency, sampleRate));
+    }
+
+    return magnitude;
 }
 }

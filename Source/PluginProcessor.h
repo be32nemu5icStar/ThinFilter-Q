@@ -46,6 +46,8 @@ private:
     static constexpr int analyzerFifoSize = 32768;
 
     using Filter = juce::dsp::IIR::Filter<float>;
+    using CutStageFilters = std::array<std::array<Filter, eq::numBands>, eq::maxCutFilterStages - 1>;
+    using CutStageBypass = std::array<std::array<bool, eq::numBands>, eq::maxCutFilterStages - 1>;
     using MonoChain = juce::dsp::ProcessorChain<
         juce::dsp::ProcessorDuplicator<Filter, eq::Coefficients>,
         juce::dsp::ProcessorDuplicator<Filter, eq::Coefficients>,
@@ -96,6 +98,12 @@ private:
                               int channel,
                               int startSample,
                               int numSamples);
+    void processExtraCutStages (CutStageFilters& stages,
+                                eq::ParameterGroup group,
+                                juce::AudioBuffer<float>& buffer,
+                                int channel,
+                                int startSample,
+                                int numSamples);
     void addParameterListeners();
     void removeParameterListeners();
     void pushAnalyzerSamples (const juce::AudioBuffer<float>& buffer);
@@ -112,9 +120,15 @@ private:
     MonoChain stereoRightChain;
     MonoChain midChain;
     MonoChain sideChain;
+    CutStageFilters stereoLeftCutStages;
+    CutStageFilters stereoRightCutStages;
+    CutStageFilters midCutStages;
+    CutStageFilters sideCutStages;
+    std::array<CutStageBypass, 3> cutStageBypassed {};
     std::array<std::array<DynamicBandState, eq::numBands>, 3> dynamicBands;
     juce::AudioBuffer<float> stereoBuffer;
     juce::AudioBuffer<float> midSideBuffer;
+    juce::AudioBuffer<float> dryBuffer;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> midSideMix;
 
     juce::AbstractFifo analyzerFifo { analyzerFifoSize };

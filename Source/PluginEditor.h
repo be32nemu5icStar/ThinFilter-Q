@@ -56,7 +56,6 @@ public:
     int getSelectedBand() const noexcept { return selectedBand; }
     void selectBand (int newIndex);
     void setSpectrumColour (juce::Colour newColour);
-    void setSpectrumResolution (int fftOrder);
     void refreshEditedGroup();
     std::function<void (int)> onBandSelectionChanged;
     std::function<void()> onBandListChanged;
@@ -69,12 +68,19 @@ private:
         eq::BandSettings settings;
     };
 
+    struct BandNodeList
+    {
+        std::array<BandNode, eq::numBands> items {};
+        int size = 0;
+    };
+
     juce::Rectangle<float> getPlotBounds() const;
+    void initialiseSpectrumAnalyzer();
     juce::Path createResponsePath (juce::Rectangle<float> bounds);
     juce::Path createSpectrumPath (juce::Rectangle<float> bounds);
     juce::Path createGainReductionPath (juce::Rectangle<float> bounds) const;
     void drawGainReductionOverlay (juce::Graphics&, juce::Rectangle<float> bounds) const;
-    juce::Array<BandNode> buildNodes (juce::Rectangle<float> bounds) const;
+    BandNodeList buildNodes (juce::Rectangle<float> bounds) const;
     void processAnalyzerSamples();
     void generateSpectrum();
     float xToFrequency (float x, juce::Rectangle<float> bounds) const;
@@ -125,6 +131,7 @@ private:
 
 class ContourEQAudioProcessorEditor final : public juce::AudioProcessorEditor,
                                             private juce::ComboBox::Listener,
+                                            private juce::Button::Listener,
                                             private juce::Timer
 {
 public:
@@ -140,8 +147,10 @@ private:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
     void comboBoxChanged (juce::ComboBox* comboBoxThatHasChanged) override;
+    void buttonClicked (juce::Button* buttonThatWasClicked) override;
     void setSelectedBand (int newBandIndex);
     void updateControlLabels();
+    void updateDynamicControlEnablement();
     void refreshBandList();
     void updateModeControls();
     void timerCallback() override;
@@ -158,8 +167,7 @@ private:
     juce::Label frequencyLabel;
     juce::Label gainLabel;
     juce::Label qLabel;
-    juce::Label analyzerLabel;
-    juce::Label precisionLabel;
+    juce::Label slopeLabel;
     juce::Label dynamicLabel;
     juce::Label thresholdLabel;
     juce::Label attackLabel;
@@ -171,12 +179,13 @@ private:
 
     juce::ComboBox selectedBandBox;
     juce::ComboBox typeBox;
-    juce::ComboBox precisionBox;
     juce::ToggleButton enabledButton { "Enabled" };
     juce::ToggleButton dynamicButton { "Dynamic" };
+    juce::ToggleButton deltaModeButton { "Delta" };
     ContinuousRotarySlider frequencySlider;
     ContinuousRotarySlider gainSlider;
     ContinuousRotarySlider qSlider;
+    ContinuousRotarySlider slopeSlider;
     ContinuousRotarySlider thresholdSlider;
     ContinuousRotarySlider attackSlider;
     ContinuousRotarySlider releaseSlider;
@@ -191,6 +200,7 @@ private:
     std::unique_ptr<SliderAttachment> frequencyAttachment;
     std::unique_ptr<SliderAttachment> gainAttachment;
     std::unique_ptr<SliderAttachment> qAttachment;
+    std::unique_ptr<SliderAttachment> slopeAttachment;
     std::unique_ptr<ButtonAttachment> dynamicAttachment;
     std::unique_ptr<SliderAttachment> thresholdAttachment;
     std::unique_ptr<SliderAttachment> attackAttachment;
@@ -198,6 +208,7 @@ private:
     std::unique_ptr<SliderAttachment> ratioAttachment;
     std::unique_ptr<ButtonAttachment> midSideModeAttachment;
     std::unique_ptr<ComboBoxAttachment> midSideChannelAttachment;
+    std::unique_ptr<ButtonAttachment> deltaModeAttachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ContourEQAudioProcessorEditor)
 };

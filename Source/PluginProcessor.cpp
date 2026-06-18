@@ -77,8 +77,25 @@ void ContourEQAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
         chain->reset();
     }
 
+    for (auto* stages : { &stereoLeftCutStages, &stereoRightCutStages, &midCutStages, &sideCutStages })
+    {
+        for (auto& stage : *stages)
+        {
+            for (auto& filter : stage)
+            {
+                filter.prepare (spec);
+                filter.reset();
+            }
+        }
+    }
+
+    for (auto& group : cutStageBypassed)
+        for (auto& stage : group)
+            stage.fill (true);
+
     stereoBuffer.setSize (2, samplesPerBlock, false, true, false);
     midSideBuffer.setSize (2, samplesPerBlock, false, true, false);
+    dryBuffer.setSize (juce::jmax (1, getTotalNumOutputChannels()), samplesPerBlock, false, true, false);
 
     for (auto& group : dynamicBands)
     {
@@ -134,6 +151,13 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
         stereoBuffer.setSize (2, buffer.getNumSamples(), false, false, true);
         midSideBuffer.setSize (2, buffer.getNumSamples(), false, false, true);
     }
+
+    if (dryBuffer.getNumChannels() < buffer.getNumChannels()
+        || dryBuffer.getNumSamples() < buffer.getNumSamples())
+        dryBuffer.setSize (buffer.getNumChannels(), buffer.getNumSamples(), false, false, true);
+
+    for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+        dryBuffer.copyFrom (channel, 0, buffer, channel, 0, buffer.getNumSamples());
 
     constexpr float inverseRootTwo = 0.70710678118f;
     const auto hasRightChannel = buffer.getNumChannels() > 1;
@@ -193,9 +217,15 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             }
 
             processChainChannel (stereoLeftChain, stereoBuffer, 0, startSample, numSamples);
+            processExtraCutStages (stereoLeftCutStages, eq::ParameterGroup::stereo,
+                                   stereoBuffer, 0, startSample, numSamples);
 
             if (hasRightChannel)
+            {
                 processChainChannel (stereoRightChain, stereoBuffer, 1, startSample, numSamples);
+                processExtraCutStages (stereoRightCutStages, eq::ParameterGroup::stereo,
+                                       stereoBuffer, 1, startSample, numSamples);
+            }
         }
 
         if (processMidSide)
@@ -217,7 +247,11 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             }
 
             processChainChannel (midChain, midSideBuffer, 0, startSample, numSamples);
+            processExtraCutStages (midCutStages, eq::ParameterGroup::mid,
+                                   midSideBuffer, 0, startSample, numSamples);
             processChainChannel (sideChain, midSideBuffer, 1, startSample, numSamples);
+            processExtraCutStages (sideCutStages, eq::ParameterGroup::side,
+                                   midSideBuffer, 1, startSample, numSamples);
         }
 
         for (int sample = startSample; sample < startSample + numSamples; ++sample)
@@ -254,6 +288,18 @@ void ContourEQAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
                 if (hasRightChannel)
                     buffer.setSample (1, sample, (mid - side) * inverseRootTwo);
             }
+        }
+    }
+
+    if (eq::isDeltaMode (apvts))
+    {
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+        {
+            auto* wet = buffer.getWritePointer (channel);
+            const auto* dry = dryBuffer.getReadPointer (channel);
+
+            for (int sample = 0; sample < buffer.getNumSamples(); ++sample)
+                wet[sample] = dry[sample] - wet[sample];
         }
     }
 
@@ -308,7 +354,7 @@ void ContourEQAudioProcessor::parameterChanged (
     }
     else if (isDynamicControl)
         dynamicSettingsNeedUpdate.store (true);
-    else if (parameterID != eq::msModeParamID)
+    else if (parameterID != eq::msModeParamID && parameterID != eq::deltaModeParamID)
         filtersNeedUpdate.store (true);
 
     parameterRevision.fetch_add (1, std::memory_order_relaxed);
@@ -399,14 +445,55 @@ void ContourEQAudioProcessor::updateGroupChains (
         if (eq::bandTypeUsesGain (settings.type))
             settings.gainDecibels -= gainReductionDb[Index];
 
-        const auto coefficients = eq::makeCoefficientArray (settings, currentSampleRate);
-        *firstChain.template get<Index>().state = coefficients;
+        const auto coefficients = eq::makeCoefficients (settings, currentSampleRate);
+        *firstChain.template get<Index>().state = *coefficients;
 
         if (secondChain != nullptr)
-            *secondChain->template get<Index>().state = coefficients;
+            *secondChain->template get<Index>().state = *coefficients;
 
         if (! dynamicBandsOnly)
         {
+            const auto setExtraCutStage = [&] (size_t extraStageIndex,
+                                               eq::Coefficients::Ptr extraCoefficients)
+            {
+                const auto bypassed = extraCoefficients == nullptr
+                                   || ! settings.active
+                                   || ! settings.enabled;
+                cutStageBypassed[static_cast<size_t> (group)][extraStageIndex][Index] = bypassed;
+
+                if (bypassed)
+                    return;
+
+                const auto assign = [&] (Filter& filter)
+                {
+                    *filter.coefficients = *extraCoefficients;
+                };
+
+                switch (group)
+                {
+                    case eq::ParameterGroup::stereo:
+                        assign (stereoLeftCutStages[extraStageIndex][Index]);
+                        assign (stereoRightCutStages[extraStageIndex][Index]);
+                        break;
+
+                    case eq::ParameterGroup::mid:
+                        assign (midCutStages[extraStageIndex][Index]);
+                        break;
+
+                    case eq::ParameterGroup::side:
+                        assign (sideCutStages[extraStageIndex][Index]);
+                        break;
+                }
+            };
+
+            for (size_t extraStage = 0; extraStage < eq::maxCutFilterStages - 1; ++extraStage)
+                setExtraCutStage (
+                    extraStage,
+                    eq::makeCutStageCoefficients (
+                        settings,
+                        currentSampleRate,
+                        static_cast<int> (extraStage + 1)));
+
             const auto isIdentityGainFilter = eq::bandTypeUsesGain (settings.type)
                                            && std::abs (settings.gainDecibels) < 0.0001f
                                            && ! state.enabled;
@@ -529,6 +616,26 @@ void ContourEQAudioProcessor::processChainChannel (
     chain.process (context);
 }
 
+void ContourEQAudioProcessor::processExtraCutStages (
+    CutStageFilters& stages,
+    eq::ParameterGroup group,
+    juce::AudioBuffer<float>& buffer,
+    int channel,
+    int startSample,
+    int numSamples)
+{
+    juce::dsp::AudioBlock<float> block (buffer);
+    auto channelBlock = block.getSingleChannelBlock (static_cast<size_t> (channel)).getSubBlock (
+        static_cast<size_t> (startSample), static_cast<size_t> (numSamples));
+    juce::dsp::ProcessContextReplacing<float> context (channelBlock);
+    const auto& bypassed = cutStageBypassed[static_cast<size_t> (group)];
+
+    for (size_t stage = 0; stage < stages.size(); ++stage)
+        for (size_t band = 0; band < stages[stage].size(); ++band)
+            if (! bypassed[stage][band])
+                stages[stage][band].process (context);
+}
+
 float ContourEQAudioProcessor::getBandGainReductionDb (
     int bandIndex,
     eq::ParameterGroup group) const noexcept
@@ -543,6 +650,7 @@ float ContourEQAudioProcessor::getBandGainReductionDb (
 void ContourEQAudioProcessor::addParameterListeners()
 {
     apvts.addParameterListener (eq::msModeParamID, this);
+    apvts.addParameterListener (eq::deltaModeParamID, this);
 
     for (const auto group : { eq::ParameterGroup::stereo,
                               eq::ParameterGroup::mid,
@@ -550,7 +658,7 @@ void ContourEQAudioProcessor::addParameterListeners()
     {
         for (int band = 0; band < eq::numBands; ++band)
         {
-            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q",
+            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q", "Slope",
                                         "Dynamic", "Threshold", "Attack", "Release", "Ratio" })
                 apvts.addParameterListener (eq::makeBandParamID (band, suffix, group), this);
         }
@@ -560,6 +668,7 @@ void ContourEQAudioProcessor::addParameterListeners()
 void ContourEQAudioProcessor::removeParameterListeners()
 {
     apvts.removeParameterListener (eq::msModeParamID, this);
+    apvts.removeParameterListener (eq::deltaModeParamID, this);
 
     for (const auto group : { eq::ParameterGroup::stereo,
                               eq::ParameterGroup::mid,
@@ -567,7 +676,7 @@ void ContourEQAudioProcessor::removeParameterListeners()
     {
         for (int band = 0; band < eq::numBands; ++band)
         {
-            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q",
+            for (const auto* suffix : { "Active", "Enabled", "Type", "Freq", "Gain", "Q", "Slope",
                                         "Dynamic", "Threshold", "Attack", "Release", "Ratio" })
                 apvts.removeParameterListener (eq::makeBandParamID (band, suffix, group), this);
         }
@@ -598,40 +707,57 @@ void ContourEQAudioProcessor::pushAnalyzerSamples (const juce::AudioBuffer<float
     int size2 = 0;
     analyzerFifo.prepareToWrite (buffer.getNumSamples(), start1, size1, start2, size2);
 
+    const auto editedGroup = eq::getEditedParameterGroup (apvts);
+    const auto hasStereoInput = buffer.getNumChannels() > 1;
+    constexpr float inverseRootTwo = 0.70710678118f;
+
     const auto copyBlock = [&] (int destinationStart, int sourceStart, int count)
     {
-        const auto editedGroup = eq::getEditedParameterGroup (apvts);
-        constexpr float inverseRootTwo = 0.70710678118f;
-
-        for (int sample = 0; sample < count; ++sample)
+        switch (editedGroup)
         {
-            const auto left = buffer.getSample (0, sourceStart + sample);
-            const auto right = buffer.getNumChannels() > 1
-                ? buffer.getSample (1, sourceStart + sample)
-                : left;
-            float analyzerSample = 0.0f;
-
-            switch (editedGroup)
-            {
-                case eq::ParameterGroup::stereo:
-                    analyzerSample = (left + right) * 0.5f;
-                    break;
-
-                case eq::ParameterGroup::mid:
-                    analyzerSample = buffer.getNumChannels() > 1
-                        ? (left + right) * inverseRootTwo
+            case eq::ParameterGroup::stereo:
+                for (int sample = 0; sample < count; ++sample)
+                {
+                    const auto left = buffer.getSample (0, sourceStart + sample);
+                    const auto right = hasStereoInput
+                        ? buffer.getSample (1, sourceStart + sample)
                         : left;
-                    break;
+                    analyzerSamples[static_cast<size_t> (destinationStart + sample)]
+                        = (left + right) * 0.5f;
+                }
+                break;
 
-                case eq::ParameterGroup::side:
-                    analyzerSample = buffer.getNumChannels() > 1
-                        ? (left - right) * inverseRootTwo
-                        : 0.0f;
+            case eq::ParameterGroup::mid:
+                for (int sample = 0; sample < count; ++sample)
+                {
+                    const auto left = buffer.getSample (0, sourceStart + sample);
+                    const auto right = hasStereoInput
+                        ? buffer.getSample (1, sourceStart + sample)
+                        : left;
+                    analyzerSamples[static_cast<size_t> (destinationStart + sample)]
+                        = hasStereoInput ? (left + right) * inverseRootTwo : left;
+                }
+                break;
+
+            case eq::ParameterGroup::side:
+            {
+                if (! hasStereoInput)
+                {
+                    std::fill_n (analyzerSamples.begin() + destinationStart,
+                                 static_cast<size_t> (count),
+                                 0.0f);
                     break;
+                }
+
+                for (int sample = 0; sample < count; ++sample)
+                {
+                    const auto left = buffer.getSample (0, sourceStart + sample);
+                    const auto right = buffer.getSample (1, sourceStart + sample);
+                    analyzerSamples[static_cast<size_t> (destinationStart + sample)]
+                        = (left - right) * inverseRootTwo;
+                }
+                break;
             }
-
-            analyzerSamples[static_cast<size_t> (destinationStart + sample)]
-                = analyzerSample;
         }
     };
 
