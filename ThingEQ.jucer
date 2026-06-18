@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 
-<JUCERPROJECT id="CtEq01" name="ThingEQ" projectType="audioplug" version="1.0.2"
+<JUCERPROJECT id="CtEq01" name="ThingEQ" projectType="audioplug" version="1.0.3"
               bundleIdentifier="com.bestunemusic.thingeq" companyName="Bestune Music"
               useAppConfig="0" addUsingNamespaceToJuceHeader="0" jucerFormatVersion="1"
               pluginFormats="buildVST3" pluginCharacteristicsValue="" pluginName="ThingEQ"

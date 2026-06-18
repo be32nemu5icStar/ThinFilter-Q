@@ -61,5 +61,11 @@ If JUCE is installed somewhere other than the default local path, set `JUCE_DIR`
 
 ## Version
 
-ThingEQ 1.0.2  
+ThingEQ 1.0.3  
 2026-06-18
+
+### 1.0.3
+
+- Fixed Low Cut and High Cut slope control enablement when changing band type.
+- The Slope knob now becomes available immediately after selecting Low Cut or High Cut.
+- The Slope knob now becomes disabled immediately after switching back to Bell or Shelf modes.

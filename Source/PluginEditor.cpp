@@ -1446,6 +1446,7 @@ ContourEQAudioProcessorEditor::ContourEQAudioProcessorEditor (ContourEQAudioProc
     addAndMakeVisible (deltaModeButton);
 
     selectedBandBox.addListener (this);
+    typeBox.addListener (this);
     refreshBandList();
 
     auto types = eq::bandTypeChoices();
@@ -1571,6 +1572,9 @@ ContourEQAudioProcessorEditor::~ContourEQAudioProcessorEditor()
 {
     dynamicButton.removeListener (this);
     deltaModeButton.removeListener (this);
+    selectedBandBox.removeListener (this);
+    typeBox.removeListener (this);
+    midSideChannelBox.removeListener (this);
     setLookAndFeel (nullptr);
     audioProcessor.setAnalyzerEnabled (false);
 }
@@ -1680,7 +1684,14 @@ void ContourEQAudioProcessorEditor::comboBoxChanged (juce::ComboBox* comboBoxTha
     if (comboBoxThatHasChanged == &selectedBandBox)
         setSelectedBand (selectedBandBox.getSelectedId() - 1);
     else if (comboBoxThatHasChanged == &typeBox)
-        updateControlLabels();
+    {
+        juce::MessageManager::callAsync (
+            [safeThis = juce::Component::SafePointer (this)]
+            {
+                if (safeThis != nullptr)
+                    safeThis->updateControlLabels();
+            });
+    }
     else if (comboBoxThatHasChanged == &midSideChannelBox)
     {
         juce::MessageManager::callAsync (
